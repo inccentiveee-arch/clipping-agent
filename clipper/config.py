@@ -102,6 +102,9 @@ class Account(BaseModel):
     watermark: str = ""
     min_clip_seconds: int = 15
     max_clip_seconds: int = 75
+    # Starting edit style before the strategist has data: "irl_streamer" (Lacy-style),
+    # "trading_split" (TJR-style) or "default". See docs/style-research.md.
+    style_preset: Literal["default", "irl_streamer", "trading_split"] = "default"
     enabled: bool = True
 
     def source_named(self, name: str) -> Source | None:

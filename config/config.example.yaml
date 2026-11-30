@@ -43,7 +43,10 @@ accounts:
     niche: Lacy livestream highlights - reactions, crashouts, IRL and gaming moments
     audience: 13-24 streaming fans
     niche_keywords: ["lacy clips", "lacy twitch", "lacy funny moments"]
-    competitor_accounts:            # other clip pages posting Lacy clips (TikTok / YouTube profile URLs)
+    style_preset: irl_streamer      # one-word condensed captions, *SOUND* captions (see docs/style-research.md)
+    competitor_accounts:            # pages whose Shorts the scout studies (found Nov 2026); add TikTok clip pages too
+      - https://www.youtube.com/channel/UCeoZXkaJDtdTHafgoZeDcAA   # Lacy's own channel (top: 810K "Lacy Had to FIRE His Cameraman")
+      - https://www.youtube.com/channel/UCtXe23x3UY3mLWCAii4HCMw   # Apollowaffles (fan clips, CORE/Lacy)
       - https://www.tiktok.com/@REPLACE_ME
     sources:
       - name: Lacy
@@ -69,20 +72,30 @@ accounts:
     niche: TJR live day-trading - big wins and losses, trading lessons, hot takes on money and discipline
     audience: 18-34 aspiring traders
     niche_keywords: ["tjr trades clips", "tjr live trading", "day trading live"]
+    style_preset: trading_split     # facecam over chart, persistent headline, no captions (see docs/style-research.md)
     competitor_accounts:
-      - https://www.tiktok.com/@REPLACE_ME
+      - https://www.youtube.com/channel/UCGHBUXjDCeiIXNdKR0HUZnA   # TJR's own Shorts (median ~30K, top 225K)
+      - https://www.youtube.com/channel/UCZen39LQJPx04GjPj7FOMcw   # TJR Live (Shorts)
+      - https://www.youtube.com/@TJR_ClipHQ                        # fan clip page
+      - https://www.tiktok.com/@tjrmindset                         # fan clip page
     sources:
+      # His YouTube channel only has a few old archived streams (Nov 2026); his daily streams are
+      # reportedly on Kick. Put his Kick channel here once you've confirmed it.
       - name: TJR
-        kind: youtube_streams       # his live streams on YouTube
-        url: https://www.youtube.com/@TJRTrades
+        kind: kick
+        url: https://kick.com/REPLACE_ME
         authorization: "REPLACE_ME: name of the TJR clipping campaign you joined"
-        required_in_caption: []     # fill in from the campaign brief, e.g. ["TJR", "#tjr"]
-        campaign_rules: "TJR must be the main focus. Keep trades and numbers accurate; no fake P&L claims."
-      # He also streams on Kick; add it if the campaign accepts clips from there:
-      # - name: TJR (Kick)
-      #   kind: kick
-      #   url: https://kick.com/REPLACE_ME
-      #   authorization: "..."
+        # From the Oct 2026 "Powered by TJR" brief as reported by clipping sites; check your round's brief.
+        required_in_caption: ["#TJR"]
+        campaign_rules: >-
+          TJR must be the main focus. Never portray him negatively. Keep trades and numbers accurate;
+          no made-up P&L. The Oct 2026 round banned botting and "AI-made clips": confirm with the
+          campaign that automated editing is allowed before posting on this page.
+      - name: TJR (YouTube)
+        kind: youtube_streams
+        url: https://www.youtube.com/@TJRTrades
+        authorization: "REPLACE_ME"
+        required_in_caption: ["#TJR"]
     platforms:
       - platform: tiktok
       - platform: youtube

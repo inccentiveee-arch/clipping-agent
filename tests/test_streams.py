@@ -66,12 +66,13 @@ def test_facecam_detection_and_box_aspect():
     cam = [(0.12, 0.8, 0.06, 0.1, 0.9)] * 20             # small face parked in a corner
     talking_head = [(0.5, 0.4, 0.25, 0.4, 0.9)] * 20     # full-frame face
     assert is_facecam(cam) and not is_facecam(talking_head)
-    x, y, w, h = _facecam_box(cam, 16 / 9)
-    assert 0 <= x and 0 <= y and x + w <= 1.0001 and y + h <= 1.0001
-    assert abs((w * 1920) / (h * 1080) - 1080 / 768) < 0.02
-    plan = ReframePlan("split", cam_box=(x, y, w, h))
-    (cx, cy, cw, ch), (gx, gy, gw, gh) = plan.split_boxes(1920, 1080)
-    assert gh == 1080 and abs(gw / gh - 1080 / 1152) < 0.01 and cw % 2 == 0 and ch % 2 == 0
+    for top_h in (768, 998):  # 40% and TJR's ~52% facecam panel
+        x, y, w, h = _facecam_box(cam, 16 / 9, top_h)
+        assert 0 <= x and 0 <= y and x + w <= 1.0001 and y + h <= 1.0001
+        assert abs((w * 1920) / (h * 1080) - 1080 / top_h) < 0.02
+        plan = ReframePlan("split", cam_box=(x, y, w, h), top_h=top_h)
+        (cx, cy, cw, ch), (gx, gy, gw, gh) = plan.split_boxes(1920, 1080)
+        assert gh == 1080 and abs(gw / gh - 1080 / (1920 - top_h)) < 0.01 and cw % 2 == 0 and ch % 2 == 0
 
 
 # ------------------------------------------------------------------------------ campaign rules
@@ -92,7 +93,7 @@ def test_clip_must_stay_inside_one_window():
         "id": "p", "display_name": "p", "niche": "n", "platforms": [{"platform": "tiktok"}],
         "sources": [{"name": "s", "url": "/tmp", "kind": "local_dir", "authorization": "ok"}]}]}).accounts[0]
     plan = ClipPlan(start=110, end=140, cold_open_start=0, cold_open_end=0, hook_formula="x", on_screen_hook="x",
-                    title="t", description="d", hashtags=[], why_it_will_retain="", predicted_score=5,
+                    quote_line="", sound_captions=[], title="t", description="d", hashtags=[], why_it_will_retain="", predicted_score=5,
                     experiment="", punch_in_times=[])
     pb = default_playbook(20, 60)
     assert Producer.validate(plan, tr, 300, pb, acct, [], windows=[(100, 150)])
@@ -171,3 +172,36 @@ def test_long_vod_windowed_pipeline(vod_config, tmp_path, monkeypatch):
     assert Publisher(team.ctx).post_due() >= 1
     caption = next((tmp_path / "data" / "exports").rglob("*.txt")).read_text()
     assert "Lacy" in caption and "#LACY" in caption
+
+
+# ------------------------------------------------------------------------------ analyst fallback
+def test_analyst_falls_back_to_youtube_preview_frames(config, tmp_path, monkeypatch):
+    import cv2
+    from types import SimpleNamespace
+
+    from clipper.agents.analyst import Analyst
+
+    ok, jpg = cv2.imencode(".jpg", np.full((1920, 1080, 3), 128, np.uint8))
+    requested = []
+
+    def refuse(*a, **k):
+        raise RuntimeError("Sign in to confirm you're not a bot")
+
+    def fake_get(url, timeout=30):
+        requested.append(url)
+        return SimpleNamespace(ok=True, content=jpg.tobytes())
+
+    monkeypatch.setattr("clipper.agents.analyst.dl.download", refuse)
+    monkeypatch.setattr("clipper.agents.analyst.requests.get", fake_get)
+    llm = FakeLLM()
+    team = Team(config, store=Store(tmp_path / "data" / "clipper.db"), llm=llm)
+    acct = config.accounts[0]
+    team.ctx.store.upsert_scouted(acct.id, {"id": "youtube:abc123", "platform": "youtube",
+                                            "url": "https://www.youtube.com/shorts/abc123", "title": "t",
+                                            "views": 900_000, "outlier": 9.0, "score": 5.0})
+    assert Analyst(team.ctx).run(acct, limit=1) == 1
+    assert any("oar2" in u for u in requested) and llm.images == 4
+    system, prompt = llm.prompts[-1]
+    assert "preview frames" in prompt
+    row = team.ctx.store.one("SELECT status FROM scouted WHERE id='youtube:abc123'")
+    assert row["status"] == "analyzed"

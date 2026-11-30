@@ -18,7 +18,8 @@ from ..concurrency import heavy_job
 from ..config import Account
 from ..context import Ctx
 from ..llm import image_block, text_block
-from ..media.captions import build_ass, map_words, write_ass
+from ..media.captions import add_sound_captions, build_ass, map_words, write_ass
+from ..media.overlay import Overlay, render_headline
 from ..media.probe import detect_cuts, grab_frames, probe
 from ..media.reframe import plan_reframe
 from ..media.render import RenderJob, render
@@ -101,14 +102,17 @@ class Editor:
         media, file_offset = self.clip_media(src, row["id"], min(a for a, _ in pieces), max(b for _, b in pieces))
         file_pieces = [(a - file_offset, b - file_offset) for a, b in pieces]  # timeline of the file on disk
 
+        top_h = int(min(max(style.split_cam_share, 0.35), 0.6) * 1920) // 2 * 2
+        out_dir = self.ctx.path("renders", account.id)
         with heavy_job():
             info = probe(media)
             tr = load_source_transcript(self.ctx, src, account.language or None)
             reframes = [
-                plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout)
+                plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout, split_top_h=top_h)
                 for a, b in file_pieces
             ]
             words = map_words(tr.words_between(min(a for a, _ in pieces), max(b for _, b in pieces)), pieces)
+            words = add_sound_captions(words, [(offset + sc.at, sc.text) for sc in plan.sound_captions], duration)
 
             punch_times = [offset + t for t in plan.punch_in_times]
             if not punch_times and style.punch_in_every_seconds > 0:
@@ -118,13 +122,14 @@ class Editor:
                     t += style.punch_in_every_seconds * 2
             windows = [(t, min(t + 1.3, duration)) for t in punch_times]
 
-            out_dir = self.ctx.path("renders", account.id)
+            overlays, avoid = self._headline(row["id"], plan, style, reframes[-1], info, duration, out_dir)
             ass = write_ass(out_dir / f"{row['id']}.ass", build_ass(
-                words, style, duration, layout_mode=reframes[-1].mode, hook_text=plan.on_screen_hook,
-                watermark=account.watermark, caption_y_shift=caption_shift, size_scale=size_scale,
+                words, style, duration, layout_mode=reframes[-1].mode, watermark=account.watermark,
+                caption_y_shift=caption_shift, size_scale=size_scale, split_top_h=top_h, avoid=avoid,
             ))
             job = RenderJob(src=media, info=info, pieces=file_pieces, reframes=reframes, ass_path=ass,
-                            out_path=out_dir / f"{row['id']}.mp4", style=style, punch_windows=windows)
+                            out_path=out_dir / f"{row['id']}.mp4", style=style, punch_windows=windows,
+                            overlays=overlays)
             render(job)
         job.out_path.with_suffix(".json").write_text(json.dumps({
             "layout": [r.mode for r in reframes],
@@ -133,6 +138,26 @@ class Editor:
             "style": style.model_dump(),
         }))
         return job.out_path
+
+    @staticmethod
+    def _headline(clip_id: str, plan: ClipPlan, style: EditStyle, reframe, info, duration: float, out_dir: Path
+                  ) -> tuple[list[Overlay], tuple[int, int] | None]:
+        """Headline PNG placed for the layout: on the seam (split), above the video band (blur/letterbox),
+        or under the app's top bar (full-frame). Returns overlays + the band captions must avoid."""
+        if not (style.hook_banner and plan.on_screen_hook.strip()):
+            return [], None
+        path, h = render_headline(plan.on_screen_hook, style.hook_banner_style, out_dir / f"{clip_id}_headline.png",
+                                  quote=plan.quote_line)
+        if reframe.mode == "split":
+            y = reframe.top_h - h // 2
+        elif reframe.mode == "blur_pad":
+            band_h = int(1080 / max(info.aspect, 0.1))
+            y = max(170, (1920 - band_h) // 2 - h - 30)
+        else:
+            y = 250
+        end = duration if style.hook_banner_seconds <= 0 else min(duration, style.hook_banner_seconds)
+        persistent = end >= duration - 0.05
+        return [Overlay(path=path, y=y, start=0.0, end=end)], ((y, y + h) if persistent else None)
 
     def clip_media(self, src: dict[str, Any], clip_id: str, start: float, end: float) -> tuple[Path, float]:
         """(video file, where that file starts in the source timeline).

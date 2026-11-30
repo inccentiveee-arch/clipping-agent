@@ -77,7 +77,7 @@ def test_producer_validate_snaps_and_rejects():
     pb = default_playbook(20, 60)
     acct = _account(min_clip_seconds=15, max_clip_seconds=60)
     plan = ClipPlan(start=3.1, end=27.3, cold_open_start=12.0, cold_open_end=14.5, hook_formula="x",
-                    on_screen_hook="one two three four five six seven eight nine ten eleven", title="t" * 200,
+                    on_screen_hook="one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen", quote_line="", sound_captions=[], title="t" * 200,
                     description="d", hashtags=["#a", "b c"], why_it_will_retain="", predicted_score=14,
                     experiment="", punch_in_times=[0.1, 3.0, 100.0])
     out = Producer.validate(plan, tr, 120, pb, acct, taken=[])
@@ -87,7 +87,7 @@ def test_producer_validate_snaps_and_rejects():
     assert out.predicted_score == 10
     assert out.punch_in_times == [3.0]
     assert out.hashtags == ["a", "bc"]
-    assert len(out.on_screen_hook.split()) <= 10 and len(out.title) <= 95
+    assert len(out.on_screen_hook.split()) <= 14 and len(out.title) <= 95
     assert out.start + 2 <= out.cold_open_start < out.cold_open_end <= out.end
     # Overlap with an existing clip is rejected; too short is rejected.
     assert Producer.validate(plan, tr, 120, pb, acct, taken=[(out.start, out.end)]) is None
@@ -114,12 +114,29 @@ def test_captions_map_and_chunk():
 
 def test_ass_output_has_styles_and_events():
     style = default_edit_style()
-    ass = build_ass([TimedWord(0, 0.4, "nobody"), TimedWord(0.45, 0.8, "tells")], style, 5.0, "face_crop",
-                    hook_text="Nobody tells you this", watermark="@page")
-    assert "Style: Cap,Poppins Black" in ass and "Style: Hook" in ass
-    assert ass.count("Dialogue: 1,") == 2 and "NOBODY" in ass
-    assert "Nobody tells you this" in ass.replace(r"\N", " ") and "@page" in ass
+    words = [TimedWord(0, 0.4, "nobody"), TimedWord(0.45, 0.8, "tells")]
+    ass = build_ass(words, style, 5.0, "face_crop", watermark="@page")
+    assert "Style: Cap,Poppins Black" in ass
+    assert ass.count("Dialogue: 1,") == 2 and "NOBODY" in ass and "@page" in ass
     assert ass_color("#FFE600") == "&H0000E6FF"
+    # Captions off (TJR style): no caption events at all.
+    off = style.model_copy(deep=True)
+    off.captions.enabled = False
+    assert build_ass(words, off, 5.0, "split").count("Dialogue: 1,") == 0
+    # Captions move out of the way of a persistent headline band.
+    y_default = int(build_ass(words, style, 5.0, "split", split_top_h=960).split("\\pos(540,")[1].split(")")[0])
+    y_avoid = int(build_ass(words, style, 5.0, "split", split_top_h=960, avoid=(900, 1020)).split("\\pos(540,")[1].split(")")[0])
+    assert y_default == 960 and y_avoid > 1020
+
+
+def test_sound_captions_fill_gaps_only():
+    from clipper.media.captions import add_sound_captions
+    words = [TimedWord(0.0, 0.5, "hey"), TimedWord(3.0, 3.4, "bro")]
+    out = add_sound_captions(words, [(1.0, "screams"), (3.1, "*CRASH*")], 6.0)
+    sfx = [w for w in out if w.sfx]
+    assert [(w.text, w.start) for w in sfx] == [("*screams*", 1.0)]  # the one on top of speech is dropped
+    chunks = chunk_words(out, 3)
+    assert ["*screams*"] in [[w.text for w in c] for c in chunks]
 
 
 def test_crop_expression_piecewise():

@@ -55,12 +55,13 @@ class FakeLLM:
         self.calls.append((agent, account_id))
         text = content if isinstance(content, str) else "\n".join(c.get("text", "") for c in content)
         self.prompts.append((system, text))
+        self.images = 0 if isinstance(content, str) else sum(1 for c in content if c.get("type") == "image")
         if schema is ClipPlanBatch:
             clips = []
             for k, (s, e) in enumerate(self.ranges):
                 clips.append(ClipPlan(
                     start=s, end=e, cold_open_start=s + 8 if k == 0 else 0, cold_open_end=s + 11 if k == 0 else 0,
-                    hook_formula="bold_claim", on_screen_hook="Nobody tells you this", title=f"Clip {k}",
+                    hook_formula="bold_claim", on_screen_hook="Nobody tells you this 😳", quote_line="", sound_captions=[], title=f"Clip {k}",
                     description="watch till the end", hashtags=["money", "#mindset"],
                     why_it_will_retain="payoff at the end", predicted_score=8 - k, experiment="",
                     punch_in_times=[2.0, 6.5],
@@ -70,6 +71,8 @@ class FakeLLM:
             return QAResult(passed=True, issues=[], fix="none")
         if schema is Playbook:
             return default_playbook()
+        if schema.__name__ == "VideoBreakdown":
+            return schema.model_construct(one_line_summary="fake breakdown")
         raise AssertionError(f"unexpected schema {schema}")
 
 

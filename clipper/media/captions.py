@@ -1,4 +1,4 @@
-"""Animated word-by-word captions and hook banner as an ASS subtitle file.
+"""Animated word-by-word captions (plus *SOUND* descriptors) as an ASS subtitle file.
 
 Styles come straight from the strategist's EditStyle (font, size, chunking,
 highlight color, position, animation), so caption trends the analyst spots in
@@ -22,6 +22,24 @@ class TimedWord:
     start: float  # output timeline seconds
     end: float
     text: str
+    sfx: bool = False  # a *SOUND DESCRIPTOR* caption rather than a spoken word
+
+
+def add_sound_captions(words: list[TimedWord], sounds: list[tuple[float, str]], duration: float,
+                       hold: float = 0.9) -> list[TimedWord]:
+    """Insert *SCREAMS*-style captions into gaps between spoken words (never on top of speech)."""
+    out = list(words)
+    for t, text in sounds:
+        text = text.strip()
+        if not text or not (0 <= t < duration - 0.3):
+            continue
+        if not text.startswith("*"):
+            text = f"*{text.strip('*')}*"
+        end = min(t + hold, duration)
+        if any(w.start < end and w.end > t for w in out):
+            continue
+        out.append(TimedWord(t, end, text, sfx=True))
+    return sorted(out, key=lambda w: w.start)
 
 
 def ass_color(hex_color: str, alpha: int = 0) -> str:
@@ -67,7 +85,8 @@ def chunk_words(words: list[TimedWord], per_chunk: int, max_chars: int = 16, gap
     for w in words:
         chars = sum(len(x.text) + 1 for x in cur) + len(w.text)
         brk = bool(cur) and (
-            len(cur) >= per_chunk
+            w.sfx or cur[-1].sfx  # sound descriptors always stand alone
+            or len(cur) >= per_chunk
             or chars > max_chars
             or w.start - cur[-1].end > gap
             or cur[-1].text.endswith((".", "?", "!", ","))
@@ -81,27 +100,15 @@ def chunk_words(words: list[TimedWord], per_chunk: int, max_chars: int = 16, gap
     return chunks
 
 
-def caption_y(position: str, layout_mode: str) -> int:
+def caption_y(position: str, layout_mode: str, split_top_h: int = 960) -> int:
     if layout_mode == "split":
         # Classic streamer-clip look: captions sit on the seam between facecam and gameplay.
-        return {"upper": 790, "center": 790, "lower_third": 1500}.get(position, 790)
+        seam = split_top_h
+        return {"upper": seam, "center": seam, "lower_third": int(seam + (H - seam) * 0.62)}.get(position, seam)
     if layout_mode == "blur_pad":
         # Video band sits in the middle; keep captions off the speaker.
         return {"upper": 470, "center": 1420, "lower_third": 1480}.get(position, 1420)
     return {"upper": 620, "center": 1180, "lower_third": 1440}.get(position, 1180)
-
-
-def _wrap_banner(text: str, max_line: int = 20) -> str:
-    words, lines, cur = clean(text).split(), [], ""
-    for w in words:
-        if cur and len(cur) + 1 + len(w) > max_line:
-            lines.append(cur)
-            cur = w
-        else:
-            cur = f"{cur} {w}".strip()
-    if cur:
-        lines.append(cur)
-    return r"\N".join(lines[:3])
 
 
 def build_ass(
@@ -109,25 +116,22 @@ def build_ass(
     style: EditStyle,
     duration: float,
     layout_mode: str,
-    hook_text: str = "",
     watermark: str = "",
     caption_y_shift: int = 0,
     size_scale: float = 1.0,
+    split_top_h: int = 960,
+    avoid: tuple[int, int] | None = None,
 ) -> str:
+    """ASS captions. `avoid` is a (top, bottom) band held by a persistent headline; captions move below it."""
     c = style.captions
     size = max(40, int(c.font_size * size_scale))
     max_chars = max(8, int(16 * 96 / size))
     prim = ass_color(c.primary_color)
     hl = ass_color(c.highlight_color or c.primary_color)
     outline = ass_color(c.outline_color or "#000000")
-    y = caption_y(c.position, layout_mode) + caption_y_shift
-
-    if style.hook_banner_style == "white_box":
-        hook_style = f"Style: Hook,{c.font},74,&H00111111,&H00111111,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,18,0,8,80,80,0,1"
-    elif style.hook_banner_style == "black_box":
-        hook_style = f"Style: Hook,{c.font},74,&H00FFFFFF,&H00FFFFFF,&H30000000,&H30000000,0,0,0,0,100,100,0,0,3,18,0,8,80,80,0,1"
-    else:
-        hook_style = f"Style: Hook,{c.font},80,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,6,2,8,80,80,0,1"
+    y = caption_y(c.position, layout_mode, split_top_h) + caption_y_shift
+    if avoid and avoid[0] - size <= y <= avoid[1] + size:
+        y = avoid[1] + 40 + size // 2
 
     lines = [
         "[Script Info]",
@@ -144,14 +148,13 @@ def build_ass(
         "MarginL, MarginR, MarginV, Encoding",
         f"Style: Cap,{c.font},{size},{prim},{hl},{outline},&H80000000,0,0,0,0,100,100,1,0,1,"
         f"{max(0, c.outline_width)},3,5,70,70,0,1",
-        hook_style,
         "Style: Mark,Poppins ExtraBold,34,&H80FFFFFF,&H80FFFFFF,&H90000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,40,40,260,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
 
-    chunks = chunk_words(words, max(1, c.words_per_chunk), max_chars=max_chars)
+    chunks = chunk_words(words, max(1, c.words_per_chunk), max_chars=max_chars) if c.enabled else []
     for ci, chunk in enumerate(chunks):
         chunk_end = chunk[-1].end + 0.25
         if ci + 1 < len(chunks):
@@ -178,12 +181,6 @@ def build_ass(
                 f"Dialogue: 1,{ts(start)},{ts(end)},Cap,,0,0,0,,{{\\an5\\pos({W // 2},{y}){intro}}}" + " ".join(parts)
             )
 
-    if style.hook_banner and hook_text.strip():
-        hook_y = {"blur_pad": 420, "split": 900}.get(layout_mode, 300)
-        lines.append(
-            f"Dialogue: 2,{ts(0)},{ts(min(duration, style.hook_banner_seconds))},Hook,,0,0,0,,"
-            f"{{\\an8\\pos({W // 2},{hook_y})\\fad(0,150)}}{_wrap_banner(hook_text)}"
-        )
     if watermark.strip():
         lines.append(f"Dialogue: 0,{ts(0)},{ts(duration)},Mark,,0,0,0,,{clean(watermark)}")
     return "\n".join(lines) + "\n"

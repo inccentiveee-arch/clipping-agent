@@ -15,7 +15,8 @@ from pathlib import Path
 from ..config import FONTS_DIR
 from ..schemas import EditStyle
 from .probe import MediaInfo, run
-from .reframe import SPLIT_BOTTOM_H, SPLIT_TOP_H, ReframePlan
+from .overlay import Overlay
+from .reframe import ReframePlan
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ class RenderJob:
     out_path: Path
     style: EditStyle
     punch_windows: list[tuple[float, float]] = field(default_factory=list)  # output timeline
+    overlays: list[Overlay] = field(default_factory=list)                   # headline PNGs
     preset: str = "medium"
     crf: int = 20
 
@@ -50,7 +52,7 @@ def _hex(c: str) -> str:
     return f"0x{c.upper() if len(c) == 6 else 'FFFFFF'}"
 
 
-def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan) -> str:
+def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan, style: EditStyle) -> str:
     base = f"[{i}:v]setpts=PTS-STARTPTS"
     if plan.mode == "face_crop":
         crop_w = int(info.height * 9 / 16) // 2 * 2
@@ -63,14 +65,19 @@ def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan) -> str:
         (cx, cy, cw, ch), (gx, gy, gw, gh) = plan.split_boxes(info.width, info.height)
         return (
             f"{base},split=2[cam{i}][game{i}];"
-            f"[cam{i}]crop={cw}:{ch}:{cx}:{cy},scale={OUT_W}:{SPLIT_TOP_H}:flags=lanczos,setsar=1[camp{i}];"
-            f"[game{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{SPLIT_BOTTOM_H}:flags=lanczos,setsar=1[gamep{i}];"
+            f"[cam{i}]crop={cw}:{ch}:{cx}:{cy},scale={OUT_W}:{plan.top_h}:flags=lanczos,setsar=1[camp{i}];"
+            f"[game{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{plan.bottom_h}:flags=lanczos,setsar=1[gamep{i}];"
             f"[camp{i}][gamep{i}]vstack=inputs=2,setsar=1,fps={FPS}[v{i}]"
         )
     if plan.mode == "native":
         return (
             f"{base},scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
             f"pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS}[v{i}]"
+        )
+    if style.pad_background == "black":  # letterbox: full frame centered on black (fan-page look)
+        return (
+            f"{base},scale={OUT_W}:-2:flags=lanczos,pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2:black,"
+            f"setsar=1,fps={FPS}[v{i}]"
         )
     # blur_pad: full frame centered over a blurred, zoomed copy of itself
     return (
@@ -91,10 +98,12 @@ def build_command(job: RenderJob) -> list[str]:
     if not job.info.has_audio:
         for a, b in job.pieces:
             cmd += ["-f", "lavfi", "-t", f"{b - a:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+    for ov in job.overlays:
+        cmd += ["-loop", "1", "-t", f"{job.duration:.3f}", "-i", str(ov.path)]
 
     chains = []
     for i, plan in enumerate(job.reframes):
-        chains.append(_piece_video_chain(i, job.info, plan))
+        chains.append(_piece_video_chain(i, job.info, plan, job.style))
         a_in = f"{i}:a" if job.info.has_audio else f"{silent_base + i}:a"
         chains.append(f"[{a_in}]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[a{i}]")
     if n > 1:
@@ -112,6 +121,13 @@ def build_command(job: RenderJob) -> list[str]:
             f":d=1:s={OUT_W}x{OUT_H}:fps={FPS}[vz]"
         )
         v = "vz"
+    overlay_base = len(job.pieces) * (1 if job.info.has_audio else 2)
+    for k, ov in enumerate(job.overlays):
+        idx = overlay_base + k
+        chains.append(
+            f"[{v}][{idx}:v]overlay=x=(W-w)/2:y={ov.y}:enable='between(t,{ov.start:.2f},{ov.end:.2f})'[vo{k}]"
+        )
+        v = f"vo{k}"
     if job.ass_path:
         chains.append(
             f"[{v}]ass=filename='{_escape_filter_path(job.ass_path)}':fontsdir='{_escape_filter_path(FONTS_DIR)}'[vs]"

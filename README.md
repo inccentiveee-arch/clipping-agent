@@ -38,6 +38,18 @@ Transcribing and reading whole VODs every day would be slow and expensive, so th
 
 Later passes over the same VOD skip windows already used, and a VOD is retired once it stops producing good clips. Sources shorter than `long_source_minutes` (podcasts, YouTube videos, local files) use the plain full-transcript path.
 
+## Editing styles
+
+Each page starts from a style based on what actually performs for that kind of streamer. The research is in [docs/style-research.md](docs/style-research.md): the top Shorts from Lacy's and TJR's own channels and fan clip pages, Nov 2026.
+
+| `style_preset` | Looks like | Main style | A/B alternate |
+|---|---|---|---|
+| `trading_split` | TJR's channel | Facecam on top (52%), chart / P&L below, one persistent TikTok-style headline on the seam ("TJR puts 1 MILLION dollars into NVIDIA earnings 😳") plus an optional quote line, no word captions | Same, plus single-word captions |
+| `irl_streamer` | Lacy's channel | Raw full-frame / split, one word on screen at a time in condensed caps, `*CRASH FALLS*`-style sound captions, no banner (the title is the hook) | Fan-page look: centered clip on blur + persistent context headline |
+| `default` | generic | Two-word pop captions + 3s hook banner | Three-word karaoke captions |
+
+Headlines are rendered with TikTok Sans and real color emoji. From there the strategist keeps or changes the style based on what your posts actually do.
+
 ## Campaign rules
 
 Each streamer source carries its campaign's requirements:
@@ -156,6 +168,7 @@ All agent roles use Claude (`claude-opus-5-5` by default). Rough cost at default
 
 - **Retention of other people's videos isn't public.** The analyst infers it from structure and engagement ratios. Your own posts get real retention: YouTube Analytics gives average % viewed, and Instagram gives average watch time. TikTok's API gives counts only.
 - **Trending sounds** can't be attached through TikTok's API. Clips keep the original audio.
+- **YouTube often blocks video downloads from server IPs** ("Sign in to confirm you're not a bot"). Lacy and most streamers stream on Twitch or Kick, so their VODs aren't affected. When a YouTube clip can't be downloaded for analysis, the analyst falls back to YouTube's public preview frames (opening frame plus the 25/50/75% marks), which show the edit but not the audio or pacing. If you need YouTube-hosted sources, run the pipeline from a home connection.
 - **Chat replay** is reliably available for YouTube streams. Twitch and Kick chat replays often can't be fetched, and then hype detection runs on loudness alone (plus the community clips list). That still catches most reactions, but quiet "chat went crazy" moments can be missed.
 - **Twitch VODs expire** (typically 7-60 days, depending on the streamer's settings). The daily run picks up new VODs well within that.
 - **Competitor scouting** works best with TikTok and YouTube profile URLs. Instagram profiles usually need a login to list, so the scout logs a warning and moves on. If a site changes and listing breaks, run `pip install -U yt-dlp`.

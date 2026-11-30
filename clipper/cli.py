@@ -247,13 +247,26 @@ def cmd_clip(args) -> None:
     src = Path(args.video)
     info = probe(src)
     tr = transcribe(src, team.ctx.settings.whisper, language=acct.language or None)
-    plan = plan_reframe(src, info, args.start, args.end, detect_cuts(src, args.start, args.end), force=style.layout)
+    top_h = int(min(max(style.split_cam_share, 0.35), 0.6) * 1920) // 2 * 2
+    plan = plan_reframe(src, info, args.start, args.end, detect_cuts(src, args.start, args.end), force=style.layout,
+                        split_top_h=top_h)
     words = map_words(tr.words_between(args.start, args.end), [(args.start, args.end)])
     out = Path(args.out or team.ctx.path("renders", acct.id) / f"manual_{src.stem}_{int(args.start)}.mp4")
+    overlays, avoid = [], None
+    if args.hook:
+        from .agents.editor import Editor
+        from .schemas import ClipPlan
+
+        fake = ClipPlan(start=args.start, end=args.end, cold_open_start=0, cold_open_end=0, hook_formula="",
+                        on_screen_hook=args.hook, quote_line=args.quote or "", sound_captions=[], title="",
+                        description="", hashtags=[], why_it_will_retain="", predicted_score=5, experiment="",
+                        punch_in_times=[])
+        overlays, avoid = Editor._headline(out.stem, fake, style, plan, info, args.end - args.start, out.parent)
     ass = write_ass(out.with_suffix(".ass"), build_ass(words, style, args.end - args.start, plan.mode,
-                                                       hook_text=args.hook or "", watermark=acct.watermark))
+                                                       watermark=acct.watermark, split_top_h=plan.top_h,
+                                                       avoid=avoid))
     render(RenderJob(src=src, info=info, pieces=[(args.start, args.end)], reframes=[plan], ass_path=ass,
-                     out_path=out, style=style))
+                     out_path=out, style=style, overlays=overlays))
     print(f"rendered {out} (layout {plan.mode}, face coverage {plan.face_coverage:.0%})")
 
 
@@ -304,7 +317,8 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("video")
     sp.add_argument("--start", type=float, required=True)
     sp.add_argument("--end", type=float, required=True)
-    sp.add_argument("--hook", default="")
+    sp.add_argument("--hook", default="", help="headline text (emoji welcome)")
+    sp.add_argument("--quote", default="", help="optional quote line under the headline")
     sp.add_argument("--alt", action="store_true", help="use the A/B alternate style")
     sp.add_argument("--out")
     sp.set_defaults(fn=cmd_clip)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import Account, Config
 from .llm import LLM
-from .schemas import Playbook, default_playbook
+from .schemas import Playbook, preset_playbook, upgrade_playbook
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -37,8 +37,9 @@ class Ctx:
         latest = self.store.latest_playbook(account.id)
         if latest:
             version, data = latest
-            return version, Playbook.model_validate(data)
-        pb = default_playbook(max(account.min_clip_seconds, 20), min(account.max_clip_seconds, 60))
+            return version, upgrade_playbook(data)
+        pb = preset_playbook(account.style_preset, max(account.min_clip_seconds, 20),
+                             min(account.max_clip_seconds, 60))
         version = self.store.save_playbook(account.id, pb.model_dump())
         return version, pb
 

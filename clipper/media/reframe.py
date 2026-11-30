@@ -29,9 +29,9 @@ YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 
 Mode = Literal["face_crop", "blur_pad", "native", "split"]
 
-# Split layout (facecam on top, gameplay / chart below) on the 1080x1920 canvas.
-SPLIT_TOP_H = 768
-SPLIT_BOTTOM_H = 1152
+# Split layout (facecam on top, gameplay / chart below) on the 1080x1920 canvas. The top panel's
+# height comes from EditStyle.split_cam_share (TJR's own clips use ~52%); this is the default.
+SPLIT_TOP_H = 960
 # A face narrower than this (fraction of frame width) that never moves is a facecam overlay.
 FACECAM_MAX_WIDTH = 0.13
 
@@ -50,13 +50,18 @@ class ReframePlan:
     face_coverage: float = 0.0
     cam_box: tuple[float, float, float, float] | None = None  # split: facecam crop (x, y, w, h), normalized
     content_cx: float = 0.5                                     # split: center of the content crop
+    top_h: int = SPLIT_TOP_H                                    # split: facecam panel height on the canvas
+
+    @property
+    def bottom_h(self) -> int:
+        return 1920 - self.top_h
 
     def split_boxes(self, src_w: int, src_h: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
         """Pixel crops (x, y, w, h) for the top (cam) and bottom (content) panels."""
         assert self.cam_box is not None
         x, y, w, h = self.cam_box
         cam = (int(x * src_w) // 2 * 2, int(y * src_h) // 2 * 2, int(w * src_w) // 2 * 2, int(h * src_h) // 2 * 2)
-        gw = min(src_w, int(src_h * 1080 / SPLIT_BOTTOM_H)) // 2 * 2
+        gw = min(src_w, int(src_h * 1080 / self.bottom_h)) // 2 * 2
         gx = int(max(0, min(src_w - gw, self.content_cx * src_w - gw / 2))) // 2 * 2
         return cam, (gx, 0, gw, src_h // 2 * 2)
 
@@ -156,13 +161,14 @@ def _pick_track(samples, jump: float = 0.15) -> list[Face | None]:
     return track
 
 
-def _facecam_box(faces: list[Face], src_aspect: float) -> tuple[float, float, float, float]:
-    """Crop around a facecam overlay with the top panel's aspect (1080x768), face slightly above center."""
+def _facecam_box(faces: list[Face], src_aspect: float, top_h: int = SPLIT_TOP_H
+                 ) -> tuple[float, float, float, float]:
+    """Crop around a facecam overlay with the top panel's aspect, framed tight on the face (reactions sell)."""
     cx = float(np.median([f[0] for f in faces]))
     cy = float(np.median([f[1] for f in faces]))
     fw = float(np.median([f[2] for f in faces]))
-    panel_aspect = 1080 / SPLIT_TOP_H
-    w = min(1.0, fw * 3.4)                 # face plus shoulders / cam border
+    panel_aspect = 1080 / top_h
+    w = min(1.0, fw * 2.8)                 # face plus a little shoulder
     h = min(1.0, w * src_aspect / panel_aspect)
     w = h * panel_aspect / src_aspect      # keep the exact panel aspect after clamping
     x = min(max(0.0, cx - w / 2), 1.0 - w)
@@ -181,7 +187,8 @@ def is_facecam(faces: list[Face]) -> bool:
 
 
 def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: list[float],
-                 force: Literal["auto", "face_crop", "blur_pad", "split"] = "auto") -> ReframePlan:
+                 force: Literal["auto", "face_crop", "blur_pad", "split"] = "auto",
+                 split_top_h: int = SPLIT_TOP_H) -> ReframePlan:
     if info.is_vertical:
         return ReframePlan(mode="native")
     if force == "blur_pad":
@@ -200,7 +207,8 @@ def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: li
     if force == "split" or (force == "auto" and facecam and coverage >= 0.5):
         if not seen:
             return ReframePlan(mode="blur_pad", face_coverage=coverage)
-        return ReframePlan(mode="split", face_coverage=coverage, cam_box=_facecam_box(seen, info.aspect))
+        return ReframePlan(mode="split", face_coverage=coverage, cam_box=_facecam_box(seen, info.aspect, split_top_h),
+                           top_h=split_top_h)
     if force == "auto" and coverage < 0.5:
         return ReframePlan(mode="blur_pad", face_coverage=coverage)
     track = [f[0] if f is not None else None for f in picked]

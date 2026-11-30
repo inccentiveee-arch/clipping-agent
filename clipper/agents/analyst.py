@@ -17,6 +17,8 @@ import logging
 import shutil
 from typing import Any
 
+import requests
+
 from ..concurrency import heavy_job
 from ..config import Account
 from ..context import Ctx
@@ -88,26 +90,7 @@ class Analyst:
 
         work = self.ctx.path("scout_media", row["id"].replace(":", "_"))
         try:
-            path = dl.download(row["url"], work, max_height=720, name="video")
-            with heavy_job():
-                info = probe(path)
-                cuts = detect_cuts(path, 0, info.duration)
-                tr = transcribe(path, self.ctx.settings.whisper, cache=work / "words.json")
-                d = info.duration
-                times = [0.0, 0.5, 1.0, 1.7, 2.5] + [3 + (d - 4) * k / 6 for k in range(7) if d > 5]
-                frames = grab_frames(path, [t for t in times if t < d - 0.05], work / "frames", width=480)
-
-            metrics = {
-                "duration_s": round(d, 2),
-                "source_resolution": f"{info.width}x{info.height}",
-                "hard_cuts": len(cuts),
-                "cuts_per_minute": round(len(cuts) / d * 60, 1) if d else 0,
-                "avg_shot_s": round(d / (len(cuts) + 1), 2) if d else 0,
-                "words_per_second": round(tr.words_per_second(), 2),
-                "first_word_at_s": tr.first_word_time(),
-                "longest_pause_s": round(tr.longest_pause(), 2),
-                "first_3s_transcript": tr.text_between(0, 3.0),
-                "last_3s_transcript": tr.text_between(max(0, d - 3), d),
+            stats = {
                 "views": row.get("views"),
                 "likes": row.get("likes"),
                 "comments": row.get("comments"),
@@ -117,18 +100,30 @@ class Analyst:
                 "outlier_multiple": row.get("outlier"),
                 "page_followers": row.get("channel_followers"),
             }
+            try:
+                metrics, transcript, labeled = self._measure(row, work)
+                metrics.update(stats)
+                note = "FRAMES follow, each labeled with its timestamp."
+            except Exception as e:  # noqa: BLE001
+                labeled = self._preview_frames(row, work)
+                if not labeled:
+                    raise
+                # YouTube often refuses downloads from server IPs; its public preview frames still show the edit.
+                log.info("analyzing %s from preview frames (download failed: %s)", row["id"], str(e)[:120])
+                metrics, transcript = {"duration_s": row.get("duration"), **stats}, ""
+                note = ("Only YouTube's preview frames were available (the opening frame and the 25/50/75% marks); "
+                        "no audio, transcript or cut data. Judge the visual system from the frames; mark spoken "
+                        "hook and pacing fields as inferred from the title and on-screen text.")
 
             content: list[dict[str, Any]] = [text_block(
                 f"PAGE WE'RE LEARNING FOR: {account.display_name} | niche: {account.niche} | audience: {account.audience}\n\n"
                 f"CLIP: {row.get('title')!r} by {row.get('channel')} on {row.get('platform')}\n"
                 f"Description: {(row.get('description') or '')[:600]!r}\n\n"
                 f"MEASURED METRICS:\n{json.dumps(metrics, indent=1)}\n\n"
-                f"TRANSCRIPT (seconds):\n{tr.timestamped(max_chars=20000) or '(no speech detected)'}\n\n"
-                "FRAMES follow, each labeled with its timestamp."
+                f"TRANSCRIPT (seconds):\n{transcript or '(not available)'}\n\n{note}"
             )]
-            for f in frames:
-                t = float(f.stem.split("_")[-1])
-                content += [text_block(f"t={t:.1f}s"), image_block(f)]
+            for label, f in labeled:
+                content += [text_block(label), image_block(f)]
             content.append(text_block("Produce the breakdown."))
 
             bd = self.ctx.llm.structured(
@@ -140,6 +135,51 @@ class Analyst:
         finally:
             if not self.ctx.settings.keep_competitor_media:
                 shutil.rmtree(work, ignore_errors=True)
+
+    def _measure(self, row: dict[str, Any], work) -> tuple[dict[str, Any], str, list[tuple[str, Any]]]:
+        """Download the clip and measure pacing, speech and frames."""
+        path = dl.download(row["url"], work, max_height=720, name="video")
+        with heavy_job():
+            info = probe(path)
+            cuts = detect_cuts(path, 0, info.duration)
+            tr = transcribe(path, self.ctx.settings.whisper, cache=work / "words.json")
+            d = info.duration
+            times = [0.0, 0.5, 1.0, 1.7, 2.5] + [3 + (d - 4) * k / 6 for k in range(7) if d > 5]
+            frames = grab_frames(path, [t for t in times if t < d - 0.05], work / "frames", width=480)
+        metrics = {
+            "duration_s": round(d, 2),
+            "source_resolution": f"{info.width}x{info.height}",
+            "hard_cuts": len(cuts),
+            "cuts_per_minute": round(len(cuts) / d * 60, 1) if d else 0,
+            "avg_shot_s": round(d / (len(cuts) + 1), 2) if d else 0,
+            "words_per_second": round(tr.words_per_second(), 2),
+            "first_word_at_s": tr.first_word_time(),
+            "longest_pause_s": round(tr.longest_pause(), 2),
+            "first_3s_transcript": tr.text_between(0, 3.0),
+            "last_3s_transcript": tr.text_between(max(0, d - 3), d),
+        }
+        labeled = [(f"t={float(f.stem.split('_')[-1]):.1f}s", f) for f in frames]
+        return metrics, tr.timestamped(max_chars=20000) or "(no speech detected)", labeled
+
+    @staticmethod
+    def _preview_frames(row: dict[str, Any], work) -> list[tuple[str, Any]]:
+        """YouTube's public preview frames: opening frame + full-res frames at 25/50/75% of the video."""
+        if row.get("platform") != "youtube" or ":" not in row["id"]:
+            return []
+        vid = row["id"].split(":", 1)[1]
+        work.mkdir(parents=True, exist_ok=True)
+        out = []
+        for name, label in (("frame0", "opening frame (t=0)"), ("oar1", "25% through"), ("oar2", "50% through"),
+                            ("oar3", "75% through")):
+            try:
+                r = requests.get(f"https://i.ytimg.com/vi/{vid}/{name}.jpg", timeout=30)
+            except requests.RequestException:
+                continue
+            if r.ok and r.content:
+                f = work / f"{name}.jpg"
+                f.write_bytes(r.content)
+                out.append((label, f))
+        return out
 
     def _save(self, account: Account, row: dict[str, Any], metrics: dict, breakdown: dict) -> None:
         self.ctx.store.x(

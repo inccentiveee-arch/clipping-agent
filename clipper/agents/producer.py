@@ -57,7 +57,9 @@ What makes a great clip:
 Rules:
 - start/end are seconds in the source timeline. Start on the first word of a sentence; end right after a sentence ends (or after the reaction finishes).
 - Respect the playbook's target length. Never overlap the already-used ranges listed.
-- on_screen_hook: max 8 words, punchy, not just a repeat of the first spoken words; no emojis.
+- on_screen_hook is the on-screen headline. Write it the way top clip pages do: sentence case with the stakes in CAPS and at most one emoji at the end ("TJR puts 1 MILLION dollars into NVIDIA earnings 😳", "Adapt attempts to spit game but it backfires quick 😭"). Max ~12 words; it must make sense to someone who has never heard of the streamer; don't just repeat the first spoken line.
+- quote_line: optional short quote from the clip that sharpens the headline ("I blew all of the accounts"); "" if none.
+- sound_captions: mark non-speech moments that matter (a scream, a crash, a reveal on screen) with seconds from the clip start and a short ALL-CAPS descriptor in asterisks, e.g. *SCREAMS*, *CRASH FALLS*, *FORTNITE SKIN*. Use them only where nobody is talking; [] if none.
 - title: under 80 characters. description: 1-2 lines in the playbook's description style. hashtags: 3-6, no '#'.
 - punch_in_times: 2-5 emphasis moments in seconds from the clip start (key words, reveals, reactions).
 - hook_formula must name one of the playbook's hook formulas.
@@ -427,6 +429,8 @@ class Producer:
         p.punch_in_times = sorted({round(t, 2) for t in p.punch_in_times if 0.5 < t < length - 0.5})[:6]
         p.hashtags = [h.lstrip("#").replace(" ", "") for h in p.hashtags if h.strip()][:6]
         p.predicted_score = int(min(max(p.predicted_score, 1), 10))
-        p.on_screen_hook = " ".join(p.on_screen_hook.split()[:10])
+        p.on_screen_hook = " ".join(p.on_screen_hook.split()[:14])
+        p.quote_line = " ".join(p.quote_line.strip().strip('"\u201c\u201d').split()[:12])
+        p.sound_captions = [sc for sc in p.sound_captions if 0 <= sc.at < length and sc.text.strip()][:6]
         p.title = p.title[:95]
         return p
