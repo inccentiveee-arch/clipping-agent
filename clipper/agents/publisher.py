@@ -32,6 +32,25 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 4
 
 
+def apply_campaign_rules(description: str, hashtags: list[str], required: list[str]) -> tuple[str, list[str]]:
+    """Make sure every required string (e.g. "Lacy", "#LACY", "@lacy") is in the caption.
+
+    Hashtags go into the tag list; anything else is appended to the description if missing.
+    """
+    tags = [h.lstrip("#") for h in hashtags]
+    desc = description.strip()
+    for req in required:
+        req = req.strip()
+        if not req:
+            continue
+        if req.startswith("#"):
+            if req[1:].lower() not in {t.lower() for t in tags}:
+                tags.insert(0, req[1:])
+        elif req.lower() not in desc.lower():
+            desc = f"{desc} {req}".strip()
+    return desc, list(dict.fromkeys(tags))
+
+
 def slot_times(account: Account, day: date, tz: str) -> list[datetime]:
     """N posting times (UTC) for `day`, spread across the page's windows."""
     zone = ZoneInfo(tz)
@@ -140,9 +159,14 @@ class Publisher:
             return False
         clip = self.ctx.store.one("SELECT * FROM clips WHERE id=?", p["clip_id"])
         plan = ClipPlan.model_validate_json(clip["plan_json"])
-        _, pb = self.ctx.playbook(account)
-        tags = list(dict.fromkeys(plan.hashtags + [h.lstrip("#") for h in account.always_hashtags]))
-        req = PostRequest(video=Path(clip["render_path"]), title=plan.title, description=plan.description,
+        src_row = self.ctx.store.one("SELECT source_name FROM sources WHERE id=? AND account_id=?",
+                                     clip["source_id"], account.id)
+        src = account.source_named(src_row["source_name"]) if src_row else None
+        description, tags = apply_campaign_rules(
+            plan.description, plan.hashtags + [h.lstrip("#") for h in account.always_hashtags],
+            src.required_in_caption if src else [],
+        )
+        req = PostRequest(video=Path(clip["render_path"]), title=plan.title, description=description,
                           hashtags=tags)
         target = next((t for t in account.platforms if t.platform == p["platform"]), None)
         try:

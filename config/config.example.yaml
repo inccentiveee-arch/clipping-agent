@@ -1,5 +1,5 @@
 # Clipping team config. Copy to config/config.yaml (`clipper init` does it) and fill in.
-# Every page under `accounts:` runs in parallel with its own research, playbook,
+# Every page in the accounts list runs in parallel with its own research, playbook,
 # queue, posting schedule and platform logins. To add a page, add a block.
 
 settings:
@@ -17,7 +17,7 @@ settings:
     effort_qa: low
     daily_budget_usd: 20            # hard stop for Claude spend per rolling 24h, all pages combined
   whisper:
-    model: small                    # small = fast on CPU; medium/large-v3 = more accurate (GPU recommended)
+    model: small                    # small = fast on CPU; medium/large-v3 = better on loud stream audio (GPU)
     device: auto
     compute_type: int8
   scout:
@@ -29,111 +29,112 @@ settings:
     source_videos_per_day: 2
     plans_per_source: 8
     buffer_clips: 2
+    long_source_minutes: 75         # longer than this = livestream VOD mode (audio-only + hype windows)
+    hype_windows: 12                # loudest / most chat-active moments transcribed per VOD pass
 
 accounts:
-  # ---------------------------------------------------------------- page 1
-  - id: biz-clips
-    display_name: Business Podcast Clips
-    niche: entrepreneurship, sales, making money, business advice
-    audience: 18-34 aspiring founders and side-hustlers
-    niche_keywords: ["business advice podcast", "entrepreneur motivation", "how to make money"]
-    competitor_accounts:            # top clip pages in this niche (TikTok or YouTube profile URLs)
+  # One page per streamer is the usual setup: the algorithm learns one audience, and
+  # campaign rules (required name / hashtag) stay simple. Pages can also mix streamers:
+  # just list several sources.
+
+  # ---------------------------------------------------------------- Lacy
+  - id: lacy-clips
+    display_name: Lacy Clips
+    niche: Lacy livestream highlights - reactions, crashouts, IRL and gaming moments
+    audience: 13-24 streaming fans
+    niche_keywords: ["lacy clips", "lacy twitch", "lacy funny moments"]
+    competitor_accounts:            # other clip pages posting Lacy clips (TikTok / YouTube profile URLs)
       - https://www.tiktok.com/@REPLACE_ME
-      - https://www.youtube.com/@REPLACE_ME
-    sources:                        # creators you're allowed to clip (campaign or direct permission)
-      - name: Creator One
-        url: https://www.youtube.com/@REPLACE_ME
-        authorization: "REPLACE_ME: e.g. Whop clipping campaign <name>, or written permission"
+    sources:
+      - name: Lacy
+        kind: twitch
+        url: https://www.twitch.tv/lacy
+        authorization: "REPLACE_ME: name of the clipping campaign you joined (Content Rewards / Whop / ...)"
+        # Copy these from the campaign you're in; they change per campaign.
+        required_in_caption: ["Lacy", "#LACY"]
+        campaign_rules: "Lacy must be the main focus of every clip. Clips must come from his streams."
     platforms:
       - platform: tiktok
         tiktok_privacy_level: PUBLIC_TO_EVERYONE   # SELF_ONLY until your TikTok app passes audit
       - platform: youtube
       - platform: instagram
     posts_per_day: 2
-    posting_windows: ["11:30-13:30", "18:00-21:30"]
-    always_hashtags: [business, entrepreneur]
-    watermark: ""                   # e.g. "@bizclips"; leave empty if the campaign forbids it
-    min_clip_seconds: 15
-    max_clip_seconds: 75
-
-  # ---------------------------------------------------------------- page 2
-  - id: stream-clips
-    display_name: Streamer Highlights
-    niche: livestream highlights, reactions, gaming moments
-    audience: 13-24 gaming and streaming fans
-    niche_keywords: ["streamer funny moments", "stream highlights"]
-    competitor_accounts:
-      - https://www.tiktok.com/@REPLACE_ME
-    sources:
-      - name: Streamer One
-        url: https://www.youtube.com/@REPLACE_ME
-        authorization: "REPLACE_ME"
-    platforms:
-      - platform: tiktok
-      - platform: youtube
-      - platform: instagram
-    posts_per_day: 2
-    posting_windows: ["15:00-17:00", "20:00-23:00"]
-    always_hashtags: [gaming, streamer]
+    posting_windows: ["15:00-17:30", "20:00-23:30"]
     min_clip_seconds: 12
     max_clip_seconds: 60
 
-  # ---------------------------------------------------------------- page 3
-  - id: fitness-clips
-    display_name: Fitness & Health Clips
-    niche: training, nutrition, longevity, discipline
-    audience: 18-40 gym-goers
-    niche_keywords: ["fitness podcast clips", "nutrition advice"]
+  # ---------------------------------------------------------------- TJR
+  - id: tjr-clips
+    display_name: TJR Trading Clips
+    niche: TJR live day-trading - big wins and losses, trading lessons, hot takes on money and discipline
+    audience: 18-34 aspiring traders
+    niche_keywords: ["tjr trades clips", "tjr live trading", "day trading live"]
     competitor_accounts:
       - https://www.tiktok.com/@REPLACE_ME
     sources:
-      - name: Creator Three
-        url: https://www.youtube.com/@REPLACE_ME
-        authorization: "REPLACE_ME"
-    platforms:
-      - platform: tiktok
-      - platform: youtube
-      - platform: instagram
-    posts_per_day: 2
-    posting_windows: ["06:30-08:30", "17:00-20:00"]
-    always_hashtags: [fitness, health]
-
-  # ---------------------------------------------------------------- page 4
-  - id: finance-clips
-    display_name: Money & Investing Clips
-    niche: personal finance, investing, wealth mindset
-    audience: 20-40 people trying to build wealth
-    niche_keywords: ["investing advice", "personal finance tips"]
-    competitor_accounts:
-      - https://www.tiktok.com/@REPLACE_ME
-    sources:
-      - name: Creator Four
-        url: https://www.youtube.com/@REPLACE_ME
-        authorization: "REPLACE_ME"
+      - name: TJR
+        kind: youtube_streams       # his live streams on YouTube
+        url: https://www.youtube.com/@TJRTrades
+        authorization: "REPLACE_ME: name of the TJR clipping campaign you joined"
+        required_in_caption: []     # fill in from the campaign brief, e.g. ["TJR", "#tjr"]
+        campaign_rules: "TJR must be the main focus. Keep trades and numbers accurate; no fake P&L claims."
+      # He also streams on Kick; add it if the campaign accepts clips from there:
+      # - name: TJR (Kick)
+      #   kind: kick
+      #   url: https://kick.com/REPLACE_ME
+      #   authorization: "..."
     platforms:
       - platform: tiktok
       - platform: youtube
       - platform: instagram
     posts_per_day: 2
     posting_windows: ["12:00-14:00", "19:00-22:00"]
-    always_hashtags: [money, investing]
+    min_clip_seconds: 15
+    max_clip_seconds: 70
 
-  # ---------------------------------------------------------------- page 5
-  - id: comedy-clips
-    display_name: Podcast Comedy Clips
-    niche: comedy podcast moments, storytelling, funny reactions
-    audience: 16-30 comedy fans
-    niche_keywords: ["funny podcast moments", "comedian story"]
-    competitor_accounts:
-      - https://www.tiktok.com/@REPLACE_ME
+  # ---------------------------------------------------------------- streamer 3-5
+  - id: streamer3-clips
+    display_name: REPLACE_ME Clips
+    niche: REPLACE_ME livestream highlights
+    audience: 13-24 streaming fans
+    niche_keywords: ["REPLACE_ME clips"]
+    competitor_accounts: [https://www.tiktok.com/@REPLACE_ME]
     sources:
-      - name: Creator Five
+      - name: REPLACE_ME
+        kind: twitch                # twitch | kick | youtube_streams
+        url: https://www.twitch.tv/REPLACE_ME
+        authorization: "REPLACE_ME"
+        required_in_caption: []
+    platforms: [{platform: tiktok}, {platform: youtube}, {platform: instagram}]
+    posts_per_day: 2
+    enabled: false                  # flip on once filled in
+
+  - id: streamer4-clips
+    display_name: REPLACE_ME Clips
+    niche: REPLACE_ME livestream highlights
+    audience: 13-24 streaming fans
+    niche_keywords: ["REPLACE_ME clips"]
+    competitor_accounts: [https://www.tiktok.com/@REPLACE_ME]
+    sources:
+      - name: REPLACE_ME
+        kind: kick
+        url: https://kick.com/REPLACE_ME
+        authorization: "REPLACE_ME"
+    platforms: [{platform: tiktok}, {platform: youtube}, {platform: instagram}]
+    posts_per_day: 2
+    enabled: false
+
+  - id: streamer5-clips
+    display_name: REPLACE_ME Clips
+    niche: REPLACE_ME livestream highlights
+    audience: 13-24 streaming fans
+    niche_keywords: ["REPLACE_ME clips"]
+    competitor_accounts: [https://www.tiktok.com/@REPLACE_ME]
+    sources:
+      - name: REPLACE_ME
+        kind: youtube_streams
         url: https://www.youtube.com/@REPLACE_ME
         authorization: "REPLACE_ME"
-    platforms:
-      - platform: tiktok
-      - platform: youtube
-      - platform: instagram
+    platforms: [{platform: tiktok}, {platform: youtube}, {platform: instagram}]
     posts_per_day: 2
-    posting_windows: ["12:00-14:00", "20:00-23:30"]
-    always_hashtags: [comedy, podcast]
+    enabled: false

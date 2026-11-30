@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS sources (
     duration REAL,
     published_at TEXT,
     status TEXT NOT NULL DEFAULT 'new',   -- new | planned | exhausted | failed
-    media_path TEXT,
+    media_path TEXT,          -- full video (short sources / local files)
+    audio_path TEXT,          -- audio only (long VODs)
+    windows_json TEXT,        -- hype windows already shown to the producer
     error TEXT,
     added_at TEXT NOT NULL,
     PRIMARY KEY (id, account_id)
@@ -155,6 +157,18 @@ class Store:
         self._write_lock = threading.RLock()
         with self._write_lock:
             self._conn().executescript(SCHEMA)  # executescript manages its own transaction
+            self._migrate()
+
+    # Columns added after the first release; ALTER them into older databases.
+    _MIGRATIONS = {"sources": {"audio_path": "TEXT", "windows_json": "TEXT"}}
+
+    def _migrate(self) -> None:
+        c = self._conn()
+        for table, cols in self._MIGRATIONS.items():
+            have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            for col, typ in cols.items():
+                if col not in have:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
     # -- connection handling -------------------------------------------------
     def _conn(self) -> sqlite3.Connection:

@@ -1,6 +1,6 @@
 # clipping-agent
 
-An autonomous team of AI agents that runs several short-form clip pages at the same time. It studies what's going viral in each niche, works out *why*, turns long-form videos from the creators you clip for into vertical clips in the winning style, posts them on a schedule to TikTok, YouTube Shorts and Instagram Reels, and learns from its own results.
+An autonomous team of AI agents that runs several short-form clip pages at the same time, built for clipping streamers (Lacy, TJR and the like) through their clipping campaigns. It studies what's going viral for each streamer, works out *why*, finds the moments in hours-long Twitch / Kick / YouTube VODs, turns them into vertical clips in the winning style, posts them on a schedule to TikTok, YouTube Shorts and Instagram Reels, and learns from its own results.
 
 ```
             ┌────────────── every page runs this in parallel ──────────────┐
@@ -21,10 +21,38 @@ An autonomous team of AI agents that runs several short-form clip pages at the s
 | **Scout** | Lists recent posts of competitor clip pages (TikTok / YouTube Shorts) and, optionally, YouTube keyword search. Scores each clip against *its own page's median* (a 10x outlier says more than raw views). |
 | **Analyst** | Downloads the top outliers, measures cut rate, speech pace, time to first word and dead air, transcribes them, grabs frames (dense in the first 3s), and has Claude explain the hook, retention mechanics and editing system with concrete numbers. Deletes the media afterwards. |
 | **Strategist** | Merges recent breakdowns and our own post performance into a versioned **playbook** per page: moments to hunt, hook formulas, target length, titles, and a machine-readable **edit style** (font, caption chunking, colors, layout, punch-ins) that the editor renders directly. Runs an A/B between a main and an alternate style. |
-| **Producer** | Pulls new long-form videos from the creators you're authorized to clip, transcribes them with word timestamps, and has Claude pick standalone moments with exact in/out points, optional cold-open teasers, hook banner, title, caption and hashtags. |
-| **Editor** | Face-tracked 16:9 to 9:16 reframe (blurred-background fallback for gameplay or screen content), word-by-word animated captions, hook banner, emphasis punch-in zooms, optional progress bar, loudness normalized to -14 LUFS. Claude then checks frames from every render and fixes or discards bad ones. |
+| **Producer** | Pulls new VODs from the streamers you're authorized to clip, finds the hype moments (below), and has Claude pick standalone clips with exact in/out points, optional cold-open teasers, hook banner, title, caption and hashtags, following the campaign's rules. |
+| **Editor** | Picks a layout per clip: **split screen** (facecam on top, gameplay or chart below) when the streamer is a small facecam overlay, a face-tracked crop for just-chatting and IRL, a blurred background when there's no face. Adds word-by-word animated captions, a hook banner, emphasis punch-in zooms, an optional progress bar, and normalizes loudness to -14 LUFS. Claude then checks frames from every render and fixes or discards bad ones. |
 | **Publisher** | Spreads each page's clips across its posting windows and uploads through the official APIs. In dry run, it exports each clip with its caption for posting by hand. |
 | **Tracker** | Pulls views, likes, comments and shares at about 2h, 24h, 72h and 7 days, plus retention where the platform exposes it, and feeds them back to the strategist. |
+
+## How a 6-hour stream becomes clips
+
+Transcribing and reading whole VODs every day would be slow and expensive, so the producer works the way a human stream clipper does:
+
+1. **Audio only.** It downloads just the audio of a new VOD (a few hundred MB instead of many GB) and skips streams that are still live.
+2. **Hype map.** It scores every second of the VOD. Loudness is measured against the streamer's own rolling baseline, so yelling, rage and laughing fits stand out. Chat activity from the chat replay (where the platform provides one) adds weight, with extra for hype messages like LMAO, KEKW, W, 💀 and "clip it".
+3. **Windows.** It takes the top spikes (12 per pass by default), each with about 2.5 minutes of setup before the spike and 1.5 minutes after, and transcribes only those.
+4. **Claude picks the clips.** Each window's transcript is marked with `LOUD +12dB` / `chat x4` markers. Claude also sees the streamer's most-viewed community clips this week (Twitch/Kick) to catch running jokes and storylines, plus the campaign rules.
+5. **Video for the clip only.** It downloads just those seconds of video. The section is aligned to the audio so captions stay frame-accurate.
+
+Later passes over the same VOD skip windows already used, and a VOD is retired once it stops producing good clips. Sources shorter than `long_source_minutes` (podcasts, YouTube videos, local files) use the plain full-transcript path.
+
+## Campaign rules
+
+Each streamer source carries its campaign's requirements:
+
+```yaml
+sources:
+  - name: Lacy
+    kind: twitch                    # twitch | kick | youtube_streams | youtube_channel | video | local_dir
+    url: https://www.twitch.tv/lacy
+    authorization: "Content Rewards: <campaign name>"
+    required_in_caption: ["Lacy", "#LACY"]   # added to every caption that's missing them
+    campaign_rules: "Lacy must be the main focus of every clip."   # given to the producer
+```
+
+Campaign briefs change often (budgets run out, tags change), so update these when you join a new round.
 
 ## Ground rules built in
 
@@ -45,7 +73,7 @@ pip install -e .
 clipper init
 ```
 
-Next, edit **`config/config.yaml`**. For each page, fill in its niche, the `competitor_accounts` to learn from (profile URLs of top clip pages in that niche) and the `sources` you clip (creators' YouTube channels or a local folder, each with an authorization note). Put your `ANTHROPIC_API_KEY` in **`.env`**.
+Next, edit **`config/config.yaml`**. It comes set up with a Lacy page (Twitch) and a TJR page (YouTube live streams), plus three disabled slots for more streamers. For each page, fill in the campaign you joined (`authorization`, `required_in_caption`, `campaign_rules`) and the `competitor_accounts` to learn from: TikTok or YouTube profile URLs of other pages already posting that streamer's clips. Put your `ANTHROPIC_API_KEY` in **`.env`**.
 
 ```bash
 clipper doctor
@@ -75,7 +103,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-`config/` and `data/` are mounted, so state, tokens and renders survive restarts. A 4-8 vCPU VPS handles five pages at two posts per page per day. Whisper `small` on CPU transcribes an hour of audio in about 10-15 minutes, and a 60s render takes about 30-60s. Raise `max_heavy_jobs` on bigger machines, or use a GPU and whisper `large-v3` for better captions.
+`config/` and `data/` are mounted, so state, tokens and renders survive restarts. A 4-8 vCPU VPS handles five pages at two posts per page per day. Because only hype windows are transcribed, a VOD pass costs about 45-60 minutes of audio, which whisper `small` does in roughly 10-15 minutes on CPU. A 60s render takes about 30-60s. Stream audio is noisy (game sound, music, alerts), so on a GPU machine use whisper `medium` or `large-v3` for noticeably better captions, and raise `max_heavy_jobs`. Budget about 1 GB of disk per VOD for audio and clip sections.
 
 ## Connecting the platforms
 
@@ -128,6 +156,8 @@ All agent roles use Claude (`claude-opus-5-5` by default). Rough cost at default
 
 - **Retention of other people's videos isn't public.** The analyst infers it from structure and engagement ratios. Your own posts get real retention: YouTube Analytics gives average % viewed, and Instagram gives average watch time. TikTok's API gives counts only.
 - **Trending sounds** can't be attached through TikTok's API. Clips keep the original audio.
+- **Chat replay** is reliably available for YouTube streams. Twitch and Kick chat replays often can't be fetched, and then hype detection runs on loudness alone (plus the community clips list). That still catches most reactions, but quiet "chat went crazy" moments can be missed.
+- **Twitch VODs expire** (typically 7-60 days, depending on the streamer's settings). The daily run picks up new VODs well within that.
 - **Competitor scouting** works best with TikTok and YouTube profile URLs. Instagram profiles usually need a login to list, so the scout logs a warning and moves on. If a site changes and listing breaks, run `pip install -U yt-dlp`.
 - Platform audits (YouTube API audit, TikTok Direct Post audit) are one-time approvals that only you can request. Until then, posts are private.
 

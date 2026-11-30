@@ -27,7 +27,13 @@ log = logging.getLogger(__name__)
 
 YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 
-Mode = Literal["face_crop", "blur_pad", "native"]
+Mode = Literal["face_crop", "blur_pad", "native", "split"]
+
+# Split layout (facecam on top, gameplay / chart below) on the 1080x1920 canvas.
+SPLIT_TOP_H = 768
+SPLIT_BOTTOM_H = 1152
+# A face narrower than this (fraction of frame width) that never moves is a facecam overlay.
+FACECAM_MAX_WIDTH = 0.13
 
 
 @dataclass
@@ -42,6 +48,17 @@ class ReframePlan:
     mode: Mode
     segments: list[CropSegment] = field(default_factory=list)
     face_coverage: float = 0.0
+    cam_box: tuple[float, float, float, float] | None = None  # split: facecam crop (x, y, w, h), normalized
+    content_cx: float = 0.5                                     # split: center of the content crop
+
+    def split_boxes(self, src_w: int, src_h: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+        """Pixel crops (x, y, w, h) for the top (cam) and bottom (content) panels."""
+        assert self.cam_box is not None
+        x, y, w, h = self.cam_box
+        cam = (int(x * src_w) // 2 * 2, int(y * src_h) // 2 * 2, int(w * src_w) // 2 * 2, int(h * src_h) // 2 * 2)
+        gw = min(src_w, int(src_h * 1080 / SPLIT_BOTTOM_H)) // 2 * 2
+        gx = int(max(0, min(src_w - gw, self.content_cx * src_w - gw / 2))) // 2 * 2
+        return cam, (gx, 0, gw, src_h // 2 * 2)
 
     def x_expr(self, src_w: int, crop_w: int) -> str:
         """ffmpeg crop x expression (evaluated per frame, t = piece-local seconds)."""
@@ -65,9 +82,12 @@ def _make_detector(w: int, h: int):
     return cv2.FaceDetectorYN.create(str(YUNET_PATH), "", (w, h), score_threshold=0.7, nms_threshold=0.3, top_k=20)
 
 
+Face = tuple[float, float, float, float, float]  # (cx, cy, w, h, score), normalized to the frame
+
+
 def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_width: int = 640
-                 ) -> list[tuple[float, list[tuple[float, float, float]]]]:
-    """Returns [(t_rel, [(cx_norm, width_norm, score), ...]), ...]."""
+                 ) -> list[tuple[float, list[Face]]]:
+    """Returns [(t_rel, [(cx, cy, w, h, score), ...]), ...] with coordinates normalized to the frame."""
     import cv2
 
     cap = cv2.VideoCapture(str(path))
@@ -76,7 +96,7 @@ def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_wid
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
     step = max(1, int(round(src_fps / fps)))
-    out: list[tuple[float, list[tuple[float, float, float]]]] = []
+    out: list[tuple[float, list[Face]]] = []
     detector = None
     idx = 0
     try:
@@ -98,11 +118,12 @@ def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_wid
                     detector = _make_detector(small.shape[1], small.shape[0])
                 with _detector_lock:
                     _, faces = detector.detect(small)
-                found = []
+                found: list[Face] = []
                 if faces is not None:
+                    sw, sh = small.shape[1], small.shape[0]
                     for f in faces:
                         x, y, fw, fh, score = float(f[0]), float(f[1]), float(f[2]), float(f[3]), float(f[-1])
-                        found.append(((x + fw / 2) / small.shape[1], fw / small.shape[1], score))
+                        found.append(((x + fw / 2) / sw, (y + fh / 2) / sh, fw / sw, fh / sh, score))
                 out.append((max(0.0, t_abs - start), found))
             idx += 1
     finally:
@@ -110,33 +131,57 @@ def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_wid
     return out
 
 
-def _pick_track(samples, jump: float = 0.15) -> list[float | None]:
+def _pick_track(samples, jump: float = 0.15) -> list[Face | None]:
     """Choose one face per sample, sticking with the current subject unless it disappears."""
-    track: list[float | None] = []
+    track: list[Face | None] = []
     current: float | None = None
     for _, faces in samples:
         if not faces:
             track.append(None)
             continue
-        biggest = max(faces, key=lambda f: f[1] * f[2])
+        biggest = max(faces, key=lambda f: f[2] * f[4])
         if current is not None:
             near = [f for f in faces if abs(f[0] - current) < jump]
             if near:
-                cand = max(near, key=lambda f: f[1] * f[2])
+                cand = max(near, key=lambda f: f[2] * f[4])
                 # Switch only if another face is much more prominent (likely the new speaker shot).
-                if biggest[1] > cand[1] * 1.6:
+                if biggest[2] > cand[2] * 1.6:
                     cand = biggest
             else:
                 cand = biggest
         else:
             cand = biggest
         current = cand[0]
-        track.append(current)
+        track.append(cand)
     return track
 
 
+def _facecam_box(faces: list[Face], src_aspect: float) -> tuple[float, float, float, float]:
+    """Crop around a facecam overlay with the top panel's aspect (1080x768), face slightly above center."""
+    cx = float(np.median([f[0] for f in faces]))
+    cy = float(np.median([f[1] for f in faces]))
+    fw = float(np.median([f[2] for f in faces]))
+    panel_aspect = 1080 / SPLIT_TOP_H
+    w = min(1.0, fw * 3.4)                 # face plus shoulders / cam border
+    h = min(1.0, w * src_aspect / panel_aspect)
+    w = h * panel_aspect / src_aspect      # keep the exact panel aspect after clamping
+    x = min(max(0.0, cx - w / 2), 1.0 - w)
+    y = min(max(0.0, cy - h * 0.42), 1.0 - h)
+    return (x, y, w, h)
+
+
+def is_facecam(faces: list[Face]) -> bool:
+    """Small face that stays put = a facecam overlay on top of gameplay / a chart / a screen."""
+    if len(faces) < 4:
+        return False
+    widths = [f[2] for f in faces]
+    return (float(np.median(widths)) < FACECAM_MAX_WIDTH
+            and float(np.std([f[0] for f in faces])) < 0.03
+            and float(np.std([f[1] for f in faces])) < 0.04)
+
+
 def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: list[float],
-                 force: Literal["auto", "face_crop", "blur_pad"] = "auto") -> ReframePlan:
+                 force: Literal["auto", "face_crop", "blur_pad", "split"] = "auto") -> ReframePlan:
     if info.is_vertical:
         return ReframePlan(mode="native")
     if force == "blur_pad":
@@ -148,10 +193,17 @@ def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: li
     samples = sample_faces(path, start, end)
     if not samples:
         return ReframePlan(mode="blur_pad")
-    track = _pick_track(samples)
-    coverage = sum(1 for c in track if c is not None) / len(track)
+    picked = _pick_track(samples)
+    seen = [f for f in picked if f is not None]
+    coverage = len(seen) / len(picked)
+    facecam = is_facecam(seen)
+    if force == "split" or (force == "auto" and facecam and coverage >= 0.5):
+        if not seen:
+            return ReframePlan(mode="blur_pad", face_coverage=coverage)
+        return ReframePlan(mode="split", face_coverage=coverage, cam_box=_facecam_box(seen, info.aspect))
     if force == "auto" and coverage < 0.5:
         return ReframePlan(mode="blur_pad", face_coverage=coverage)
+    track = [f[0] if f is not None else None for f in picked]
 
     # Fill gaps with the last known position (or the next one at the start).
     filled: list[float] = []

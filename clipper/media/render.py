@@ -15,7 +15,7 @@ from pathlib import Path
 from ..config import FONTS_DIR
 from ..schemas import EditStyle
 from .probe import MediaInfo, run
-from .reframe import ReframePlan
+from .reframe import SPLIT_BOTTOM_H, SPLIT_TOP_H, ReframePlan
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,14 @@ def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan) -> str:
         return (
             f"{base},crop={crop_w}:{info.height // 2 * 2}:'{x}':0,"
             f"scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,fps={FPS}[v{i}]"
+        )
+    if plan.mode == "split":
+        (cx, cy, cw, ch), (gx, gy, gw, gh) = plan.split_boxes(info.width, info.height)
+        return (
+            f"{base},split=2[cam{i}][game{i}];"
+            f"[cam{i}]crop={cw}:{ch}:{cx}:{cy},scale={OUT_W}:{SPLIT_TOP_H}:flags=lanczos,setsar=1[camp{i}];"
+            f"[game{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{SPLIT_BOTTOM_H}:flags=lanczos,setsar=1[gamep{i}];"
+            f"[camp{i}][gamep{i}]vstack=inputs=2,setsar=1,fps={FPS}[v{i}]"
         )
     if plan.mode == "native":
         return (

@@ -111,7 +111,7 @@ class CaptionSpec(BaseModel):
 
 
 class EditStyle(BaseModel):
-    layout: Literal["auto", "face_crop", "blur_pad"]
+    layout: Literal["auto", "face_crop", "blur_pad", "split"]
     captions: CaptionSpec
     hook_banner: bool
     hook_banner_seconds: float

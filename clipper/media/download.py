@@ -26,6 +26,10 @@ def platform_of(url: str) -> str:
         return "instagram"
     if "youtube.com" in u or "youtu.be" in u:
         return "youtube"
+    if "twitch.tv" in u:
+        return "twitch"
+    if "kick.com" in u:
+        return "kick"
     return "other"
 
 
@@ -125,3 +129,48 @@ def download(url: str, out_dir: Path, max_height: int = 1080, name: str | None =
             raise RuntimeError(f"download of {url} produced no file")
         path = candidates[0]
     return path
+
+
+def download_audio(url: str, out_dir: Path, name: str) -> Path:
+    """Audio only (a 6h VOD is ~300-500 MB instead of many GB of video)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    existing = sorted(out_dir.glob(f"{name}.audio.*"))
+    if existing:
+        return existing[0]
+    tmpl = str(out_dir / f"{name}.audio.%(ext)s")
+    fmt = "bestaudio[ext=m4a]/bestaudio/worstaudio/worst"  # Twitch exposes an Audio_Only rendition
+    with _ydl({"format": fmt, "outtmpl": tmpl}) as y:
+        info = y.extract_info(url, download=True)
+        path = Path(y.prepare_filename(info))
+    if not path.exists():
+        found = sorted(out_dir.glob(f"{name}.audio.*"))
+        if not found:
+            raise RuntimeError(f"audio download of {url} produced no file")
+        path = found[0]
+    return path
+
+
+def download_section(url: str, out_dir: Path, start: float, end: float, name: str, max_height: int = 1080) -> Path:
+    """Only the [start, end] seconds of a long VOD, cut accurately (re-encoded at the cut points)."""
+    from yt_dlp.utils import download_range_func
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / f"{name}.mp4"
+    if target.exists():
+        return target
+    fmt = f"bv*[height<={max_height}]+ba/b[height<={max_height}]/b"
+    opts = {
+        "format": fmt,
+        "outtmpl": str(out_dir / f"{name}.%(ext)s"),
+        "merge_output_format": "mp4",
+        "download_ranges": download_range_func(None, [(max(0.0, start), end)]),
+        "force_keyframes_at_cuts": True,
+    }
+    with _ydl(opts) as y:
+        y.extract_info(url, download=True)
+    if not target.exists():
+        found = sorted(out_dir.glob(f"{name}.*"))
+        if not found:
+            raise RuntimeError(f"section download of {url} [{start:.0f}-{end:.0f}] produced no file")
+        return found[0]
+    return target

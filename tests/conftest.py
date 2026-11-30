@@ -46,14 +46,18 @@ def make_transcript(seconds: float) -> Transcript:
 class FakeLLM:
     """Stands in for Claude: returns schema-valid canned answers and records calls."""
 
-    def __init__(self):
+    def __init__(self, ranges=((0.4, 25.0), (26.0, 50.0), (10.0, 30.0))):  # third overlaps -> dropped
         self.calls: list[tuple[str, str]] = []
+        self.prompts: list[tuple[str, str]] = []
+        self.ranges = ranges
 
     def structured(self, *, agent, account_id, system, content, schema, effort, max_tokens=64000):
         self.calls.append((agent, account_id))
+        text = content if isinstance(content, str) else "\n".join(c.get("text", "") for c in content)
+        self.prompts.append((system, text))
         if schema is ClipPlanBatch:
             clips = []
-            for k, (s, e) in enumerate([(0.4, 25.0), (26.0, 50.0), (10.0, 30.0)]):  # third overlaps -> dropped
+            for k, (s, e) in enumerate(self.ranges):
                 clips.append(ClipPlan(
                     start=s, end=e, cold_open_start=s + 8 if k == 0 else 0, cold_open_end=s + 11 if k == 0 else 0,
                     hook_formula="bold_claim", on_screen_hook="Nobody tells you this", title=f"Clip {k}",

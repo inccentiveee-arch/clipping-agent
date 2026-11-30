@@ -24,17 +24,47 @@ MODELS_DIR = ASSETS_DIR / "models"
 Platform = Literal["youtube", "tiktok", "instagram"]
 
 
+STREAM_KINDS = ("twitch", "kick", "youtube_streams")
+
+
 class Source(BaseModel):
-    """Long-form content you are authorized to clip (a creator you clip for)."""
+    """Long-form content you are authorized to clip (a streamer or creator you clip for)."""
 
     name: str
-    url: str = Field(description="YouTube channel/playlist/video URL, or a local folder path")
-    kind: Literal["youtube_channel", "playlist", "video", "local_dir"] = "youtube_channel"
+    url: str = Field(description="Channel URL (Twitch / Kick / YouTube), playlist or video URL, or a local folder")
+    kind: Literal["twitch", "kick", "youtube_streams", "youtube_channel", "playlist", "video", "local_dir"] = (
+        "youtube_channel"
+    )
     authorization: str = Field(
         description="How you're allowed to clip this creator, e.g. 'Whop campaign: <name>' or 'direct agreement'"
     )
-    max_age_days: int = 45
+    max_age_days: int = 30
     min_minutes: float = 4.0
+    # Campaign rules. required_in_caption strings are added to every caption that lacks them
+    # (e.g. ["Lacy", "#LACY"]); campaign_rules is passed to the producer as instructions.
+    required_in_caption: list[str] = Field(default_factory=list)
+    campaign_rules: str = ""
+
+    @property
+    def is_stream(self) -> bool:
+        return self.kind in STREAM_KINDS
+
+    def listing_url(self) -> str:
+        u = self.url.rstrip("/")
+        if self.kind == "twitch" and "/videos" not in u:
+            return f"{u}/videos?filter=archives&sort=time"
+        if self.kind == "kick" and not u.endswith("/videos"):
+            return f"{u}/videos"
+        return self.url
+
+    def buzz_url(self) -> str | None:
+        """Where the community's own top clips of this streamer live (what viewers found clip-worthy)."""
+        u = self.url.rstrip("/").removesuffix("/videos")
+        if self.kind == "twitch":
+            return f"{u}/clips?filter=clips&range=7d"
+        if self.kind == "kick":
+            return f"{u}/clips"
+        return None
 
     @field_validator("authorization")
     @classmethod
@@ -73,6 +103,9 @@ class Account(BaseModel):
     min_clip_seconds: int = 15
     max_clip_seconds: int = 75
     enabled: bool = True
+
+    def source_named(self, name: str) -> Source | None:
+        return next((s for s in self.sources if s.name == name), None)
 
     @field_validator("posting_windows")
     @classmethod
@@ -116,6 +149,11 @@ class ProducerSettings(BaseModel):
     plans_per_source: int = 8
     buffer_clips: int = 2
     max_transcript_chars: int = 400_000
+    # Long VODs: only the loudest / most chat-active windows are transcribed and shown to Claude.
+    long_source_minutes: float = 75
+    hype_windows: int = 12
+    window_before_seconds: int = 150
+    window_after_seconds: int = 90
 
 
 class Settings(BaseModel):

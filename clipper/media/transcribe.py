@@ -144,3 +144,28 @@ def transcribe(path: Path, settings: WhisperSettings, language: str | None = Non
     tr = Transcript(language=info.language, words=words, segments=segs)
     cache.write_text(tr.to_json())
     return tr
+
+
+def transcribe_windows(audio: Path, windows: list[tuple[float, float]], settings: WhisperSettings,
+                       cache_dir: Path, language: str | None = None) -> Transcript:
+    """Transcribe only [start, end] windows of a long recording; timestamps stay in the original timeline."""
+    from .probe import run
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    words: list[Word] = []
+    segs: list[Segment] = []
+    lang = language or "en"
+    for a, b in sorted(windows):
+        wav = cache_dir / f"w_{int(a)}_{int(b)}.wav"
+        cache = cache_dir / f"w_{int(a)}_{int(b)}.json"
+        if not cache.exists():
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}",
+                 "-i", str(audio), "-vn", "-ac", "1", "-ar", "16000", str(wav)])
+        tr = transcribe(wav, settings, language=language, cache=cache)
+        wav.unlink(missing_ok=True)
+        lang = tr.language
+        words += [Word(w.start + a, w.end + a, w.text) for w in tr.words]
+        segs += [Segment(s.start + a, s.end + a, s.text) for s in tr.segments]
+    words.sort(key=lambda w: w.start)
+    segs.sort(key=lambda s: s.start)
+    return Transcript(language=lang, words=words, segments=segs)

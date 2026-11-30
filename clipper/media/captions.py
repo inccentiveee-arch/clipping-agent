@@ -82,6 +82,9 @@ def chunk_words(words: list[TimedWord], per_chunk: int, max_chars: int = 16, gap
 
 
 def caption_y(position: str, layout_mode: str) -> int:
+    if layout_mode == "split":
+        # Classic streamer-clip look: captions sit on the seam between facecam and gameplay.
+        return {"upper": 790, "center": 790, "lower_third": 1500}.get(position, 790)
     if layout_mode == "blur_pad":
         # Video band sits in the middle; keep captions off the speaker.
         return {"upper": 470, "center": 1420, "lower_third": 1480}.get(position, 1420)
@@ -176,7 +179,7 @@ def build_ass(
             )
 
     if style.hook_banner and hook_text.strip():
-        hook_y = 300 if layout_mode != "blur_pad" else 420
+        hook_y = {"blur_pad": 420, "split": 900}.get(layout_mode, 300)
         lines.append(
             f"Dialogue: 2,{ts(0)},{ts(min(duration, style.hook_banner_seconds))},Hook,,0,0,0,,"
             f"{{\\an8\\pos({W // 2},{hook_y})\\fad(0,150)}}{_wrap_banner(hook_text)}"

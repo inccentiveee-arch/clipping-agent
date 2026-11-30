@@ -22,8 +22,10 @@ from ..media.captions import build_ass, map_words, write_ass
 from ..media.probe import detect_cuts, grab_frames, probe
 from ..media.reframe import plan_reframe
 from ..media.render import RenderJob, render
-from ..media.transcribe import transcribe
+from ..media import download as dl
+from ..media.signals import refine_offset
 from ..schemas import ClipPlan, EditStyle, QAResult
+from .producer import load_source_transcript, source_dir
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +36,8 @@ Fail it only for real problems a viewer would notice:
 - captions or the hook banner cover the speaker's face/mouth, run off-screen, or are unreadable
 - the frame is black, frozen, corrupted, or obviously the wrong content
 - on-screen text has a glaring typo or is offensive
+
+Intended styles, not problems: split screen (facecam on top, gameplay/chart below) with captions on the seam; a blurred copy of the video behind a centered 16:9 frame.
 
 Pick at most one fix: switch_to_blur_pad (bad crop), move_captions_up / move_captions_down (captions on the face), shrink_captions (too big / off-screen), discard (unfixable), or none."""
 
@@ -80,13 +84,13 @@ class Editor:
         """Render one clip; layout details go to a JSON sidecar next to the video."""
         plan = ClipPlan.model_validate_json(row["plan_json"])
         style = style or self.style_for(account, row)
-        src = self.ctx.store.one("SELECT media_path FROM sources WHERE id=? AND media_path IS NOT NULL",
-                                 row["source_id"])
-        if not src or not Path(src["media_path"]).exists():
-            raise RuntimeError(f"source media missing for {row['source_id']}")
-        src_path = Path(src["media_path"])
+        src = self.ctx.store.one("SELECT * FROM sources WHERE id=? AND account_id=?", row["source_id"],
+                                 account.id)
+        if not src:
+            raise RuntimeError(f"unknown source {row['source_id']}")
+        src = dict(src)
 
-        pieces: list[tuple[float, float]] = []
+        pieces: list[tuple[float, float]] = []  # source timeline
         cold = plan.cold_open_end - plan.cold_open_start
         if cold > 0.5:
             pieces.append((plan.cold_open_start, plan.cold_open_end))
@@ -94,12 +98,15 @@ class Editor:
         offset = cold if cold > 0.5 else 0.0
         duration = sum(b - a for a, b in pieces)
 
+        media, file_offset = self.clip_media(src, row["id"], min(a for a, _ in pieces), max(b for _, b in pieces))
+        file_pieces = [(a - file_offset, b - file_offset) for a, b in pieces]  # timeline of the file on disk
+
         with heavy_job():
-            info = probe(src_path)
-            tr = transcribe(src_path, self.ctx.settings.whisper, language=account.language or None)
+            info = probe(media)
+            tr = load_source_transcript(self.ctx, src, account.language or None)
             reframes = [
-                plan_reframe(src_path, info, a, b, detect_cuts(src_path, a, b), force=style.layout)
-                for a, b in pieces
+                plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout)
+                for a, b in file_pieces
             ]
             words = map_words(tr.words_between(min(a for a, _ in pieces), max(b for _, b in pieces)), pieces)
 
@@ -116,7 +123,7 @@ class Editor:
                 words, style, duration, layout_mode=reframes[-1].mode, hook_text=plan.on_screen_hook,
                 watermark=account.watermark, caption_y_shift=caption_shift, size_scale=size_scale,
             ))
-            job = RenderJob(src=src_path, info=info, pieces=pieces, reframes=reframes, ass_path=ass,
+            job = RenderJob(src=media, info=info, pieces=file_pieces, reframes=reframes, ass_path=ass,
                             out_path=out_dir / f"{row['id']}.mp4", style=style, punch_windows=windows)
             render(job)
         job.out_path.with_suffix(".json").write_text(json.dumps({
@@ -126,6 +133,23 @@ class Editor:
             "style": style.model_dump(),
         }))
         return job.out_path
+
+    def clip_media(self, src: dict[str, Any], clip_id: str, start: float, end: float) -> tuple[Path, float]:
+        """(video file, where that file starts in the source timeline).
+
+        Full video when we have it (short sources, local files); otherwise download
+        just this clip's seconds of the VOD (with a little padding).
+        """
+        if src.get("media_path") and Path(src["media_path"]).exists():
+            return Path(src["media_path"]), 0.0
+        a, b = max(0.0, start - 2.0), end + 2.0
+        path = dl.download_section(src["url"], source_dir(self.ctx, src["id"]) / "sections", a, b, name=clip_id)
+        if src.get("audio_path") and Path(src["audio_path"]).exists():
+            exact = refine_offset(path, Path(src["audio_path"]), a)
+            if abs(exact - a) > 0.05:
+                log.info("section for %s starts at %.2fs, not %.2fs; correcting", clip_id, exact, a)
+            a = exact
+        return path, a
 
     # --------------------------------------------------------------------- QA
     def qa(self, account: Account, row: dict[str, Any], path: Path) -> QAResult:
