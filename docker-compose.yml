@@ -1,0 +1,9 @@
+services:
+  clipper:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./config:/app/config   # config.yaml lives here
+      - ./data:/app/data       # database, media, renders, exports, OAuth tokens, logs
+    command: ["clipper", "serve"]

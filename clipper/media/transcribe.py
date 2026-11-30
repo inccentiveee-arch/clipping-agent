@@ -1,0 +1,146 @@
+"""Word-level transcription (faster-whisper), cached as JSON next to the media."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from ..config import WhisperSettings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Word:
+    start: float
+    end: float
+    text: str
+
+
+@dataclass
+class Segment:
+    start: float
+    end: float
+    text: str
+
+
+@dataclass
+class Transcript:
+    language: str
+    words: list[Word] = field(default_factory=list)
+    segments: list[Segment] = field(default_factory=list)
+
+    # -- serialization -------------------------------------------------------
+    def to_json(self) -> str:
+        return json.dumps({"language": self.language, "words": [asdict(w) for w in self.words],
+                           "segments": [asdict(s) for s in self.segments]})
+
+    @classmethod
+    def from_json(cls, s: str) -> "Transcript":
+        d = json.loads(s)
+        return cls(d["language"], [Word(**w) for w in d["words"]], [Segment(**g) for g in d["segments"]])
+
+    # -- queries -------------------------------------------------------------
+    def words_between(self, start: float, end: float) -> list[Word]:
+        return [w for w in self.words if w.end > start and w.start < end]
+
+    def text_between(self, start: float, end: float) -> str:
+        return " ".join(w.text for w in self.words_between(start, end)).strip()
+
+    def timestamped(self, start: float = 0.0, end: float | None = None, max_chars: int | None = None) -> str:
+        """Lines of `[mm:ss.s] text` per segment, for prompting."""
+        lines = []
+        for s in self.segments:
+            if s.end < start or (end is not None and s.start > end):
+                continue
+            lines.append(f"[{s.start:7.1f}-{s.end:7.1f}] {s.text.strip()}")
+        out = "\n".join(lines)
+        if max_chars and len(out) > max_chars:
+            out = out[:max_chars] + "\n[... transcript truncated ...]"
+        return out
+
+    def first_word_time(self) -> float | None:
+        return self.words[0].start if self.words else None
+
+    def words_per_second(self, start: float = 0.0, end: float | None = None) -> float:
+        ws = self.words_between(start, end if end is not None else 1e9)
+        if len(ws) < 2:
+            return 0.0
+        span = ws[-1].end - ws[0].start
+        return len(ws) / span if span > 0 else 0.0
+
+    def longest_pause(self, start: float = 0.0, end: float | None = None) -> float:
+        ws = self.words_between(start, end if end is not None else 1e9)
+        return max((b.start - a.end for a, b in zip(ws, ws[1:])), default=0.0)
+
+    def snap_start(self, t: float) -> float:
+        """Move t to just before the start of the word it falls in (or the next word)."""
+        for w in self.words:
+            if w.end > t:
+                return max(0.0, w.start - 0.08)
+        return t
+
+    def snap_end(self, t: float, tolerance: float = 1.5) -> float:
+        """Prefer ending on sentence punctuation within `tolerance` seconds, else end of the word at t."""
+        best = None
+        for w in self.words:
+            if w.end < t - tolerance:
+                continue
+            if w.start > t + tolerance:
+                break
+            if w.text.rstrip().endswith((".", "!", "?")):
+                if best is None or abs(w.end - t) < abs(best - t):
+                    best = w.end
+        if best is not None:
+            return best + 0.15
+        for w in self.words:
+            if w.start <= t <= w.end + 0.05:
+                return w.end + 0.1
+        return t
+
+
+_model = None
+_model_key: tuple | None = None
+_model_lock = threading.Lock()
+
+
+def _get_model(settings: WhisperSettings):
+    global _model, _model_key
+    key = (settings.model, settings.device, settings.compute_type)
+    with _model_lock:
+        if _model is None or _model_key != key:
+            from faster_whisper import WhisperModel
+
+            log.info("loading whisper model %s (%s/%s)", *key)
+            _model = WhisperModel(settings.model, device=settings.device, compute_type=settings.compute_type)
+            _model_key = key
+        return _model
+
+
+_transcribe_lock = threading.Lock()
+
+
+def transcribe(path: Path, settings: WhisperSettings, language: str | None = None,
+               cache: Path | None = None) -> Transcript:
+    cache = cache or Path(str(path) + ".words.json")
+    if cache.exists():
+        return Transcript.from_json(cache.read_text())
+    model = _get_model(settings)
+    with _transcribe_lock:  # one decode at a time; the model already uses all cores
+        segments, info = model.transcribe(
+            str(path), language=language, word_timestamps=True, vad_filter=True, beam_size=5
+        )
+        segs: list[Segment] = []
+        words: list[Word] = []
+        for s in segments:
+            segs.append(Segment(float(s.start), float(s.end), s.text.strip()))
+            for w in s.words or []:
+                t = w.word.strip()
+                if t:
+                    words.append(Word(float(w.start), float(w.end), t))
+    tr = Transcript(language=info.language, words=words, segments=segs)
+    cache.write_text(tr.to_json())
+    return tr

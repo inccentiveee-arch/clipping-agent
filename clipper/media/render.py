@@ -1,0 +1,140 @@
+"""Render a vertical 1080x1920 clip with ffmpeg.
+
+Pipeline per clip: trim one or more pieces (an optional cold-open teaser and the
+main segment) -> reframe each piece (face crop / blurred background / native) ->
+concat -> emphasis punch-in zooms -> burned-in animated captions + hook banner ->
+optional progress bar -> loudness normalized to -14 LUFS (platform target).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..config import FONTS_DIR
+from ..schemas import EditStyle
+from .probe import MediaInfo, run
+from .reframe import ReframePlan
+
+log = logging.getLogger(__name__)
+
+OUT_W, OUT_H, FPS = 1080, 1920, 30
+
+
+@dataclass
+class RenderJob:
+    src: Path
+    info: MediaInfo
+    pieces: list[tuple[float, float]]
+    reframes: list[ReframePlan]
+    ass_path: Path | None
+    out_path: Path
+    style: EditStyle
+    punch_windows: list[tuple[float, float]] = field(default_factory=list)  # output timeline
+    preset: str = "medium"
+    crf: int = 20
+
+    @property
+    def duration(self) -> float:
+        return sum(b - a for a, b in self.pieces)
+
+
+def _escape_filter_path(p: Path) -> str:
+    s = str(p.resolve())
+    return s.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace(",", "\\,")
+
+
+def _hex(c: str) -> str:
+    c = (c or "#FFFFFF").lstrip("#")
+    return f"0x{c.upper() if len(c) == 6 else 'FFFFFF'}"
+
+
+def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan) -> str:
+    base = f"[{i}:v]setpts=PTS-STARTPTS"
+    if plan.mode == "face_crop":
+        crop_w = int(info.height * 9 / 16) // 2 * 2
+        x = plan.x_expr(info.width, crop_w)
+        return (
+            f"{base},crop={crop_w}:{info.height // 2 * 2}:'{x}':0,"
+            f"scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,fps={FPS}[v{i}]"
+        )
+    if plan.mode == "native":
+        return (
+            f"{base},scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS}[v{i}]"
+        )
+    # blur_pad: full frame centered over a blurred, zoomed copy of itself
+    return (
+        f"{base},split=2[bg{i}][fg{i}];"
+        f"[bg{i}]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,crop={OUT_W}:{OUT_H},"
+        f"boxblur=28:4,eq=brightness=-0.10:saturation=1.1[bgb{i}];"
+        f"[fg{i}]scale={OUT_W}:-2:flags=lanczos[fgs{i}];"
+        f"[bgb{i}][fgs{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={FPS}[v{i}]"
+    )
+
+
+def build_command(job: RenderJob) -> list[str]:
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    for a, b in job.pieces:
+        cmd += ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(job.src)]
+    n = len(job.pieces)
+    silent_base = n
+    if not job.info.has_audio:
+        for a, b in job.pieces:
+            cmd += ["-f", "lavfi", "-t", f"{b - a:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+
+    chains = []
+    for i, plan in enumerate(job.reframes):
+        chains.append(_piece_video_chain(i, job.info, plan))
+        a_in = f"{i}:a" if job.info.has_audio else f"{silent_base + i}:a"
+        chains.append(f"[{a_in}]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[a{i}]")
+    if n > 1:
+        chains.append("".join(f"[v{i}][a{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[vc][ac]")
+    else:
+        chains.append("[v0]null[vc]")
+        chains.append("[a0]anull[ac]")
+
+    v = "vc"
+    zoom = job.style.punch_in_zoom
+    if zoom and zoom > 1.001 and job.punch_windows:
+        cond = "+".join(f"between(in/{FPS},{a:.2f},{b:.2f})" for a, b in job.punch_windows)
+        chains.append(
+            f"[{v}]zoompan=z='if({cond},{zoom:.3f},1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+            f":d=1:s={OUT_W}x{OUT_H}:fps={FPS}[vz]"
+        )
+        v = "vz"
+    if job.ass_path:
+        chains.append(
+            f"[{v}]ass=filename='{_escape_filter_path(job.ass_path)}':fontsdir='{_escape_filter_path(FONTS_DIR)}'[vs]"
+        )
+        v = "vs"
+    if job.style.progress_bar:
+        dur = max(0.1, job.duration)
+        chains.append(
+            f"[{v}]drawbox=x=0:y={OUT_H - 14}:w='iw*t/{dur:.3f}':h=14:color={_hex(job.style.progress_bar_color)}@0.95"
+            f":t=fill[vp]"
+        )
+        v = "vp"
+    chains.append(f"[{v}]format=yuv420p[vout]")
+    chains.append("[ac]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
+
+    cmd += [
+        "-filter_complex", ";".join(chains),
+        "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-preset", job.preset, "-crf", str(job.crf), "-profile:v", "high",
+        "-r", str(FPS), "-g", str(FPS * 2),
+        "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+        "-movflags", "+faststart",
+        "-t", f"{job.duration:.3f}",
+        str(job.out_path),
+    ]
+    return cmd
+
+
+def render(job: RenderJob) -> Path:
+    job.out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = build_command(job)
+    log.debug("ffmpeg: %s", " ".join(cmd))
+    run(cmd, timeout=1800)
+    return job.out_path

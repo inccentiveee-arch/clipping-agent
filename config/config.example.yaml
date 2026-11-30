@@ -1,0 +1,139 @@
+# Clipping team config. Copy to config/config.yaml (`clipper init` does it) and fill in.
+# Every page under `accounts:` runs in parallel with its own research, playbook,
+# queue, posting schedule and platform logins. To add a page, add a block.
+
+settings:
+  timezone: America/New_York        # default posting timezone (pages can override)
+  dry_run: true                     # true = export clips to data/exports instead of posting. Flip when connected.
+  daily_run_time: "05:30"           # research + production run, before the first posting window
+  max_parallel_accounts: 5          # pages worked on at the same time
+  max_heavy_jobs: 2                 # concurrent transcribe/render jobs (raise on a bigger machine)
+  qa_enabled: true                  # Claude checks frames of every render before it's queued
+  llm:
+    model: claude-opus-5-5
+    effort_analysis: high
+    effort_strategy: high
+    effort_production: high
+    effort_qa: low
+    daily_budget_usd: 20            # hard stop for Claude spend per rolling 24h, all pages combined
+  whisper:
+    model: small                    # small = fast on CPU; medium/large-v3 = more accurate (GPU recommended)
+    device: auto
+    compute_type: int8
+  scout:
+    lookback_days: 7
+    min_views: 50000                # ignore clips below this
+    min_outlier: 2.0                # must beat its own page's median by this multiple
+    analyze_per_day: 4              # deep breakdowns per page per day (the main Claude cost)
+  producer:
+    source_videos_per_day: 2
+    plans_per_source: 8
+    buffer_clips: 2
+
+accounts:
+  # ---------------------------------------------------------------- page 1
+  - id: biz-clips
+    display_name: Business Podcast Clips
+    niche: entrepreneurship, sales, making money, business advice
+    audience: 18-34 aspiring founders and side-hustlers
+    niche_keywords: ["business advice podcast", "entrepreneur motivation", "how to make money"]
+    competitor_accounts:            # top clip pages in this niche (TikTok or YouTube profile URLs)
+      - https://www.tiktok.com/@REPLACE_ME
+      - https://www.youtube.com/@REPLACE_ME
+    sources:                        # creators you're allowed to clip (campaign or direct permission)
+      - name: Creator One
+        url: https://www.youtube.com/@REPLACE_ME
+        authorization: "REPLACE_ME: e.g. Whop clipping campaign <name>, or written permission"
+    platforms:
+      - platform: tiktok
+        tiktok_privacy_level: PUBLIC_TO_EVERYONE   # SELF_ONLY until your TikTok app passes audit
+      - platform: youtube
+      - platform: instagram
+    posts_per_day: 2
+    posting_windows: ["11:30-13:30", "18:00-21:30"]
+    always_hashtags: [business, entrepreneur]
+    watermark: ""                   # e.g. "@bizclips"; leave empty if the campaign forbids it
+    min_clip_seconds: 15
+    max_clip_seconds: 75
+
+  # ---------------------------------------------------------------- page 2
+  - id: stream-clips
+    display_name: Streamer Highlights
+    niche: livestream highlights, reactions, gaming moments
+    audience: 13-24 gaming and streaming fans
+    niche_keywords: ["streamer funny moments", "stream highlights"]
+    competitor_accounts:
+      - https://www.tiktok.com/@REPLACE_ME
+    sources:
+      - name: Streamer One
+        url: https://www.youtube.com/@REPLACE_ME
+        authorization: "REPLACE_ME"
+    platforms:
+      - platform: tiktok
+      - platform: youtube
+      - platform: instagram
+    posts_per_day: 2
+    posting_windows: ["15:00-17:00", "20:00-23:00"]
+    always_hashtags: [gaming, streamer]
+    min_clip_seconds: 12
+    max_clip_seconds: 60
+
+  # ---------------------------------------------------------------- page 3
+  - id: fitness-clips
+    display_name: Fitness & Health Clips
+    niche: training, nutrition, longevity, discipline
+    audience: 18-40 gym-goers
+    niche_keywords: ["fitness podcast clips", "nutrition advice"]
+    competitor_accounts:
+      - https://www.tiktok.com/@REPLACE_ME
+    sources:
+      - name: Creator Three
+        url: https://www.youtube.com/@REPLACE_ME
+        authorization: "REPLACE_ME"
+    platforms:
+      - platform: tiktok
+      - platform: youtube
+      - platform: instagram
+    posts_per_day: 2
+    posting_windows: ["06:30-08:30", "17:00-20:00"]
+    always_hashtags: [fitness, health]
+
+  # ---------------------------------------------------------------- page 4
+  - id: finance-clips
+    display_name: Money & Investing Clips
+    niche: personal finance, investing, wealth mindset
+    audience: 20-40 people trying to build wealth
+    niche_keywords: ["investing advice", "personal finance tips"]
+    competitor_accounts:
+      - https://www.tiktok.com/@REPLACE_ME
+    sources:
+      - name: Creator Four
+        url: https://www.youtube.com/@REPLACE_ME
+        authorization: "REPLACE_ME"
+    platforms:
+      - platform: tiktok
+      - platform: youtube
+      - platform: instagram
+    posts_per_day: 2
+    posting_windows: ["12:00-14:00", "19:00-22:00"]
+    always_hashtags: [money, investing]
+
+  # ---------------------------------------------------------------- page 5
+  - id: comedy-clips
+    display_name: Podcast Comedy Clips
+    niche: comedy podcast moments, storytelling, funny reactions
+    audience: 16-30 comedy fans
+    niche_keywords: ["funny podcast moments", "comedian story"]
+    competitor_accounts:
+      - https://www.tiktok.com/@REPLACE_ME
+    sources:
+      - name: Creator Five
+        url: https://www.youtube.com/@REPLACE_ME
+        authorization: "REPLACE_ME"
+    platforms:
+      - platform: tiktok
+      - platform: youtube
+      - platform: instagram
+    posts_per_day: 2
+    posting_windows: ["12:00-14:00", "20:00-23:30"]
+    always_hashtags: [comedy, podcast]

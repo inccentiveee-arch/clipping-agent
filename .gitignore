@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# runtime state: media, database, OAuth tokens, exports
+data/
+config/config.yaml
+.env
+client_secret*.json
