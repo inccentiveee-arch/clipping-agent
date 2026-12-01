@@ -329,18 +329,19 @@ def preset_playbook(name: str, min_s: int = 20, max_s: int = 60) -> Playbook:
         # top, screen content bottom) for reactions. ONE word at a time, tall condensed caps, white with a
         # thin outline, mid-frame; *SOUND DESCRIPTORS* for non-speech moments; no headline banner (the post
         # title carries the hook).
+        # Single words run ~35-45% of the frame width on his channel, hence the large size.
         pb.edit_style = _style(
-            layout="auto", split_cam_share=0.46, hook_banner=False, punch_in_zoom=1.06,
-            captions={"enabled": True, "font": "Anton", "font_size": 96, "words_per_chunk": 1, "uppercase": True,
+            layout="auto", split_cam_share=0.48, hook_banner=False, punch_in_zoom=1.06,
+            captions={"enabled": True, "font": "Anton", "font_size": 180, "words_per_chunk": 1, "uppercase": True,
                       "position": "center", "primary_color": "#FFFFFF", "highlight_color": "#FFFFFF",
-                      "outline_width": 5, "animation": "none"},
+                      "outline_width": 6, "animation": "none"},
         )
         # Fan-page variant (Apollowaffles): centered 16:9 over blur + a persistent TikTok-style context
-        # headline at the top, casual lowercase tone with emoji.
+        # headline, casual tone with emoji, and no word-by-word captions.
         pb.alt_edit_style = _style(
             layout="auto", pad_background="blur", hook_banner=True, hook_banner_seconds=0,
             hook_banner_style="tiktok_box", punch_in_zoom=1.0,
-            captions={"enabled": True, "font": "Anton", "font_size": 88, "words_per_chunk": 2, "uppercase": True,
+            captions={"enabled": False, "font": "Anton", "font_size": 110, "words_per_chunk": 2, "uppercase": True,
                       "position": "lower_third", "animation": "none", "outline_width": 5},
         )
         pb.alt_style_hypothesis = "A persistent context headline may beat a title-only hook for viewers who don't know Lacy."

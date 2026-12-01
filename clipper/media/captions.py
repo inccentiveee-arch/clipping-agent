@@ -177,6 +177,9 @@ def build_ass(
             intro = ""
             if wi == 0 and c.animation == "pop_scale":
                 intro = r"\fscx80\fscy80\t(0,90,\fscx100\fscy100)"
+            fit = fit_size(" ".join(texts), c.font, size)
+            if fit < size:
+                intro += f"\\fs{fit}"
             lines.append(
                 f"Dialogue: 1,{ts(start)},{ts(end)},Cap,,0,0,0,,{{\\an5\\pos({W // 2},{y}){intro}}}" + " ".join(parts)
             )
@@ -184,6 +187,39 @@ def build_ass(
     if watermark.strip():
         lines.append(f"Dialogue: 0,{ts(0)},{ts(duration)},Mark,,0,0,0,,{clean(watermark)}")
     return "\n".join(lines) + "\n"
+
+
+FONT_FILES = {
+    "Anton": "Anton-Regular.ttf",
+    "Bebas Neue": "BebasNeue-Regular.ttf",
+    "Poppins Black": "Poppins-Black.ttf",
+    "Poppins ExtraBold": "Poppins-ExtraBold.ttf",
+}
+
+
+def fit_size(text: str, font: str, size: int, max_w: int = W - 140) -> int:
+    """Font size at which `text` fits on one line of the 1080 canvas (big single-word captions can overflow).
+
+    libass scales a font so its ascent+descent equals the style's font size, so the rendered width is
+    Pillow's width at `size` times size / (ascent + descent).
+    """
+    from functools import lru_cache
+
+    from PIL import ImageFont
+
+    from ..config import FONTS_DIR
+
+    @lru_cache(maxsize=8)
+    def _font(name: str, px: int):
+        f = FONTS_DIR / FONT_FILES.get(name, "Poppins-Black.ttf")
+        return ImageFont.truetype(str(f), px) if f.exists() else None
+
+    pil = _font(font, size)
+    if pil is None or not text:
+        return size
+    asc, desc = pil.getmetrics()
+    width = pil.getlength(text) * size / max(1, asc + desc)
+    return size if width <= max_w else max(30, int(size * max_w / width))
 
 
 def write_ass(path: Path, content: str) -> Path:

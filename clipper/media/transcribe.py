@@ -123,15 +123,36 @@ def _get_model(settings: WhisperSettings):
 _transcribe_lock = threading.Lock()
 
 
+def load_audio(path: Path, sr: int = 16000):
+    """16 kHz mono float32 samples, decoded with ffmpeg.
+
+    faster-whisper's own decoder goes through PyAV, and newer PyAV releases reject an argument
+    faster-whisper passes (`metadata_errors`). ffmpeg is already required, so decode with it instead.
+    """
+    import subprocess
+
+    import numpy as np
+
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(sr),
+         "-f", "f32le", "-"],
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"could not decode audio from {path}: {proc.stderr.decode(errors='ignore')[-300:]}")
+    return np.frombuffer(proc.stdout, dtype=np.float32)
+
+
 def transcribe(path: Path, settings: WhisperSettings, language: str | None = None,
                cache: Path | None = None) -> Transcript:
     cache = cache or Path(str(path) + ".words.json")
     if cache.exists():
         return Transcript.from_json(cache.read_text())
     model = _get_model(settings)
+    audio = load_audio(path)
     with _transcribe_lock:  # one decode at a time; the model already uses all cores
         segments, info = model.transcribe(
-            str(path), language=language, word_timestamps=True, vad_filter=True, beam_size=5
+            audio, language=language, word_timestamps=True, vad_filter=True, beam_size=5
         )
         segs: list[Segment] = []
         words: list[Word] = []

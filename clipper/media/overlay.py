@@ -113,7 +113,28 @@ def _wrap(text: str, font: ImageFont.FreeTypeFont, emoji_px: int, max_w: int) ->
             cur = trial
     if cur:
         lines.append(cur)
-    return lines[:4]
+    return _balance(words, lines[:4], font, emoji_px, max_w)
+
+
+def _balance(words: list[str], lines: list[str], font, emoji_px: int, max_w: int) -> list[str]:
+    """Re-break the same number of lines so they're as even as possible (no lone word on the last line),
+    the way TikTok's own text boxes read."""
+    n = len(lines)
+    if n < 2 or len(words) > 16:
+        return lines
+    from itertools import combinations
+
+    best, best_key = lines, None
+    for cuts in combinations(range(1, len(words)), n - 1):
+        bounds = (0, *cuts, len(words))
+        cand = [" ".join(words[a:b]) for a, b in zip(bounds, bounds[1:])]
+        widths = [_measure(c, font, emoji_px) for c in cand]
+        if max(widths) > max_w:
+            continue
+        key = (max(widths) - min(widths), -widths[0])  # most even; ties: longer top line
+        if best_key is None or key < best_key:
+            best, best_key = cand, key
+    return best
 
 
 def _draw_line(canvas: Image.Image, x: int, y: int, text: str, font, emoji_px: int, fill, stroke: int = 0) -> None:

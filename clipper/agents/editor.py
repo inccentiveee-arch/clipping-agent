@@ -104,11 +104,14 @@ class Editor:
 
         top_h = int(min(max(style.split_cam_share, 0.35), 0.6) * 1920) // 2 * 2
         out_dir = self.ctx.path("renders", account.id)
+        src_cfg = account.source_named(src["source_name"])
+        cam_box = tuple(src_cfg.facecam_box) if src_cfg and src_cfg.facecam_box else None
         with heavy_job():
             info = probe(media)
             tr = load_source_transcript(self.ctx, src, account.language or None)
             reframes = [
-                plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout, split_top_h=top_h)
+                plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout, split_top_h=top_h,
+                             cam_box=cam_box)
                 for a, b in file_pieces
             ]
             words = map_words(tr.words_between(min(a for a, _ in pieces), max(b for _, b in pieces)), pieces)
@@ -149,7 +152,9 @@ class Editor:
         path, h = render_headline(plan.on_screen_hook, style.hook_banner_style, out_dir / f"{clip_id}_headline.png",
                                   quote=plan.quote_line)
         if reframe.mode == "split":
-            y = reframe.top_h - h // 2
+            # Sit just above the seam, overlapping it slightly: the top of the content panel (a tweet's
+            # text, a chart's header) usually carries the context and should stay readable.
+            y = reframe.top_h - h + 14
         elif reframe.mode == "blur_pad":
             band_h = int(1080 / max(info.aspect, 0.1))
             y = max(170, (1920 - band_h) // 2 - h - 30)

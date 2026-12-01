@@ -50,17 +50,37 @@ class ReframePlan:
     face_coverage: float = 0.0
     cam_box: tuple[float, float, float, float] | None = None  # split: facecam crop (x, y, w, h), normalized
     content_cx: float = 0.5                                     # split: center of the content crop
+    content_box: tuple[float, float, float, float] | None = None  # split: explicit content region (x, y, w, h)
     top_h: int = SPLIT_TOP_H                                    # split: facecam panel height on the canvas
 
     @property
     def bottom_h(self) -> int:
         return 1920 - self.top_h
 
+    @staticmethod
+    def _fit(box: tuple[float, float, float, float], src_w: int, src_h: int, aspect: float
+             ) -> tuple[int, int, int, int]:
+        """Pixel crop around `box` (normalized) with exactly `aspect` (w/h), kept inside the frame."""
+        x, y, w, h = box[0] * src_w, box[1] * src_h, box[2] * src_w, box[3] * src_h
+        cx, cy = x + w / 2, y + h / 2
+        if w / h > aspect:
+            h = w / aspect
+        else:
+            w = h * aspect
+        if w > src_w:
+            w, h = src_w, src_w / aspect
+        if h > src_h:
+            h, w = src_h, src_h * aspect
+        x0 = min(max(0.0, cx - w / 2), src_w - w)
+        y0 = min(max(0.0, cy - h / 2), src_h - h)
+        return int(x0) // 2 * 2, int(y0) // 2 * 2, int(w) // 2 * 2, int(h) // 2 * 2
+
     def split_boxes(self, src_w: int, src_h: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
         """Pixel crops (x, y, w, h) for the top (cam) and bottom (content) panels."""
         assert self.cam_box is not None
-        x, y, w, h = self.cam_box
-        cam = (int(x * src_w) // 2 * 2, int(y * src_h) // 2 * 2, int(w * src_w) // 2 * 2, int(h * src_h) // 2 * 2)
+        cam = self._fit(self.cam_box, src_w, src_h, 1080 / self.top_h)
+        if self.content_box is not None:
+            return cam, self._fit(self.content_box, src_w, src_h, 1080 / self.bottom_h)
         gw = min(src_w, int(src_h * 1080 / self.bottom_h)) // 2 * 2
         gx = int(max(0, min(src_w - gw, self.content_cx * src_w - gw / 2))) // 2 * 2
         return cam, (gx, 0, gw, src_h // 2 * 2)
@@ -90,9 +110,14 @@ def _make_detector(w: int, h: int):
 Face = tuple[float, float, float, float, float]  # (cx, cy, w, h, score), normalized to the frame
 
 
-def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_width: int = 640
-                 ) -> list[tuple[float, list[Face]]]:
-    """Returns [(t_rel, [(cx, cy, w, h, score), ...]), ...] with coordinates normalized to the frame."""
+def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_width: int = 960,
+                 thumbs: list | None = None) -> list[tuple[float, list[Face]]]:
+    """Returns [(t_rel, [(cx, cy, w, h, score), ...]), ...] with coordinates normalized to the frame.
+
+    det_width 960 keeps small facecam overlays (often ~70 px wide in a 1080p stream) detectable.
+    If `thumbs` is a list, a 320-px-wide grayscale copy of each sampled frame is appended to it,
+    used to tell a live face from a photo (see drop_static_faces).
+    """
     import cv2
 
     cap = cv2.VideoCapture(str(path))
@@ -130,10 +155,55 @@ def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_wid
                         x, y, fw, fh, score = float(f[0]), float(f[1]), float(f[2]), float(f[3]), float(f[-1])
                         found.append(((x + fw / 2) / sw, (y + fh / 2) / sh, fw / sw, fh / sh, score))
                 out.append((max(0.0, t_abs - start), found))
+                if thumbs is not None:
+                    g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    thumbs.append(cv2.resize(g, (320, int(320 * h / w))))
             idx += 1
     finally:
         cap.release()
     return out
+
+
+def drop_static_faces(samples: list[tuple[float, list[Face]]], thumbs: list, min_motion: float = 1.2,
+                      radius: float = 0.04) -> list[tuple[float, list[Face]]]:
+    """Remove faces that never move: photos in a tweet or thumbnail, posters, profile pictures.
+
+    Detections are grouped by position. For each group, the mean pixel change inside its box between
+    consecutive samples is measured; a live webcam always changes (motion, sensor noise), a still
+    image doesn't. Groups below `min_motion` (0-255 scale) are dropped from every sample.
+    """
+    if len(thumbs) != len(samples) or len(samples) < 3:
+        return samples
+    groups: list[dict] = []
+    for i, (_, faces) in enumerate(samples):
+        for f in faces:
+            g = next((g for g in groups if abs(g["cx"] - f[0]) < radius and abs(g["cy"] - f[1]) < radius), None)
+            if g is None:
+                g = {"cx": f[0], "cy": f[1], "faces": []}
+                groups.append(g)
+            g["faces"].append((i, f))
+    th, tw = thumbs[0].shape[:2]
+    static: list[dict] = []
+    for g in groups:
+        idxs = sorted({i for i, _ in g["faces"]})
+        if len(idxs) < 3:
+            continue
+        cx, cy = np.median([f[0] for _, f in g["faces"]]), np.median([f[1] for _, f in g["faces"]])
+        fw, fh = np.median([f[2] for _, f in g["faces"]]), np.median([f[3] for _, f in g["faces"]])
+        x0, x1 = int(max(0, (cx - fw / 2) * tw)), int(min(tw, (cx + fw / 2) * tw)) + 1
+        y0, y1 = int(max(0, (cy - fh / 2) * th)), int(min(th, (cy + fh / 2) * th)) + 1
+        diffs = [float(np.mean(np.abs(thumbs[a][y0:y1, x0:x1].astype(np.int16)
+                                      - thumbs[b][y0:y1, x0:x1].astype(np.int16))))
+                 for a, b in zip(idxs, idxs[1:]) if b - a <= 2]
+        if diffs and float(np.median(diffs)) < min_motion:
+            static.append(g)
+    if not static:
+        return samples
+
+    def is_static(f: Face) -> bool:
+        return any(abs(g["cx"] - f[0]) < radius and abs(g["cy"] - f[1]) < radius for g in static)
+
+    return [(t, [f for f in faces if not is_static(f)]) for t, faces in samples]
 
 
 def _pick_track(samples, jump: float = 0.15) -> list[Face | None]:
@@ -188,18 +258,27 @@ def is_facecam(faces: list[Face]) -> bool:
 
 def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: list[float],
                  force: Literal["auto", "face_crop", "blur_pad", "split"] = "auto",
-                 split_top_h: int = SPLIT_TOP_H) -> ReframePlan:
+                 split_top_h: int = SPLIT_TOP_H,
+                 cam_box: tuple[float, float, float, float] | None = None,
+                 content_box: tuple[float, float, float, float] | None = None) -> ReframePlan:
+    """cam_box: a known facecam region (from the source's config) skips detection and splits on it.
+    content_box: the region to show in the bottom panel (e.g. a tweet or chart the streamer is reacting to)."""
     if info.is_vertical:
         return ReframePlan(mode="native")
     if force == "blur_pad":
         return ReframePlan(mode="blur_pad")
+    if cam_box is not None and force in ("auto", "split"):
+        return ReframePlan(mode="split", face_coverage=1.0, cam_box=tuple(cam_box), top_h=split_top_h,
+                           content_box=tuple(content_box) if content_box else None)
     crop_w = info.height * 9 / 16
     if crop_w >= info.width * 0.95:
         return ReframePlan(mode="native")
 
-    samples = sample_faces(path, start, end)
+    thumbs: list = []
+    samples = sample_faces(path, start, end, thumbs=thumbs)
     if not samples:
         return ReframePlan(mode="blur_pad")
+    samples = drop_static_faces(samples, thumbs)
     picked = _pick_track(samples)
     seen = [f for f in picked if f is not None]
     coverage = len(seen) / len(picked)
@@ -208,7 +287,7 @@ def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: li
         if not seen:
             return ReframePlan(mode="blur_pad", face_coverage=coverage)
         return ReframePlan(mode="split", face_coverage=coverage, cam_box=_facecam_box(seen, info.aspect, split_top_h),
-                           top_h=split_top_h)
+                           top_h=split_top_h, content_box=tuple(content_box) if content_box else None)
     if force == "auto" and coverage < 0.5:
         return ReframePlan(mode="blur_pad", face_coverage=coverage)
     track = [f[0] if f is not None else None for f in picked]

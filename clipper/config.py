@@ -44,6 +44,18 @@ class Source(BaseModel):
     # (e.g. ["Lacy", "#LACY"]); campaign_rules is passed to the producer as instructions.
     required_in_caption: list[str] = Field(default_factory=list)
     campaign_rules: str = ""
+    # Where the streamer's facecam overlay sits in their stream layout, as [x, y, w, h] fractions of the
+    # frame (e.g. [0.06, 0.0, 0.2, 0.29] = top-left). Set once per streamer; skips face detection, which
+    # can be fooled by faces in images on screen.
+    facecam_box: list[float] | None = None
+
+    @field_validator("facecam_box")
+    @classmethod
+    def _box(cls, v: list[float] | None) -> list[float] | None:
+        if v is not None:
+            if len(v) != 4 or not all(0 <= x <= 1 for x in v) or v[2] <= 0 or v[3] <= 0:
+                raise ValueError("facecam_box must be [x, y, w, h], each a fraction of the frame between 0 and 1")
+        return v
 
     @property
     def is_stream(self) -> bool:

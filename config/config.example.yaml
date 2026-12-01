@@ -56,6 +56,9 @@ accounts:
         # Copy these from the campaign you're in; they change per campaign.
         required_in_caption: ["Lacy", "#LACY"]
         campaign_rules: "Lacy must be the main focus of every clip. Clips must come from his streams."
+        # Optional: his facecam's spot in his gaming layout ([x, y, w, h] fractions of the frame). Leave unset
+        # if he mixes IRL (full-frame camera) and gaming streams; detection then finds the live face itself.
+        # facecam_box: [0.09, 0.08, 0.14, 0.21]
     platforms:
       - platform: tiktok
         tiktok_privacy_level: PUBLIC_TO_EVERYONE   # SELF_ONLY until your TikTok app passes audit
