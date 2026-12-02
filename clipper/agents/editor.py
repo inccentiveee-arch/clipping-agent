@@ -135,9 +135,7 @@ class Editor:
             ))
             job = RenderJob(src=media, info=info, pieces=file_pieces, reframes=reframes, ass_path=ass,
                             out_path=out_dir / f"{row['id']}.mp4", style=style, punch_windows=windows,
-                            overlays=overlays,
-                            # slow push-in keeps the stack look moving between cuts (+~5% over 28 s)
-                            drift=0.0018 if style.layout == "stack" else 0.0)
+                            overlays=overlays)
             render(job)
         job.out_path.with_suffix(".json").write_text(json.dumps({
             "layout": [r.mode for r in reframes],

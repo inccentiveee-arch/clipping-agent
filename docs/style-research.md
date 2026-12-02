@@ -56,7 +56,8 @@
     - a plain TikTok white-box headline on the cam/game seam, with no yellow marker and no emoji burned in (see below);
     - two-word Poppins Black captions with the active word in yellow and a pop, no trailing commas or periods;
     - numbers on their own caption at 2.3x size in yellow (countdowns, money);
-    - a slow push-in between punch-ins, and a compressor before loudness normalization so screams don't drown the speech.
+    - a still frame: at most one or two punch-ins, held on the facecam panel only, on the biggest reaction. The earlier slow push-in plus full-frame punch-ins read as glitching, because zoompan snaps to whole pixels and full-frame zooms moved the seam under the headline;
+    - a compressor before loudness normalization, so screams don't drown the speech.
   - The A/B alternate is Lacy's own channel look: one huge Anton word at a time and no headline.
 - **Emoji:**
   - Viewers read anything but Apple's emoji as "Android", and Apple's artwork isn't licensed for commercial use.
@@ -67,6 +68,7 @@
   - Pushes the curiosity gap with the most extreme true detail, but never claims anything the clip doesn't show.
   - The first 3 seconds are already the story.
   - For a build-up with a payoff (countdown, reveal, a bet resolving), it starts on the build and doesn't cold-open on the payoff. The GTA 6 practice clip lost its hook that way.
+  - It keeps only the last beats of the build, so the payoff lands within about 7 seconds: count from 3, not 10.
   - Adds quote lines and `*SOUND*` descriptors for non-speech moments.
 - **Analyst:** now records speaker color coding, sound-descriptor captions, persistent headlines and split ratio, so future breakdowns capture these traits automatically.
 

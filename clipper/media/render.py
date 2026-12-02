@@ -1,8 +1,8 @@
 """Render a vertical 1080x1920 clip with ffmpeg.
 
 Pipeline per clip: trim one or more pieces (an optional cold-open teaser and the
-main segment) -> reframe each piece (face crop / blurred background / native) ->
-concat -> emphasis punch-in zooms -> burned-in animated captions + hook banner ->
+main segment) -> reframe each piece (face crop / blurred background / split / stack) ->
+concat -> emphasis punch-ins (facecam panel only in two-panel layouts) -> headline + captions ->
 optional progress bar -> loudness normalized to -14 LUFS (platform target).
 """
 
@@ -34,7 +34,6 @@ class RenderJob:
     style: EditStyle
     punch_windows: list[tuple[float, float]] = field(default_factory=list)  # output timeline
     overlays: list[Overlay] = field(default_factory=list)                   # headline PNGs
-    drift: float = 0.0  # slow push-in, zoom gained per second (0.002 = +5% over 25 s)
     preset: str = "medium"
     crf: int = 20
 
@@ -109,6 +108,19 @@ def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan, style: EditSt
     )
 
 
+def _cam_panel(reframes: list[ReframePlan]) -> tuple[int, int] | None:
+    """(y, height) of the facecam panel when every piece uses the same two-panel layout, else None."""
+    panels = set()
+    for r in reframes:
+        if r.mode == "stack" and r.stack:
+            panels.add((r.stack[0], r.stack[1]))
+        elif r.mode == "split":
+            panels.add((0, r.top_h))
+        else:
+            return None
+    return panels.pop() if len(panels) == 1 else None
+
+
 def build_command(job: RenderJob) -> list[str]:
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
     for a, b in job.pieces:
@@ -134,19 +146,19 @@ def build_command(job: RenderJob) -> list[str]:
 
     v = "vc"
     zoom = job.style.punch_in_zoom
-    punch = zoom and zoom > 1.001 and job.punch_windows
-    if punch or job.drift > 0:
-        # Slow push-in over the whole clip (keeps the frame moving) times emphasis punch-ins.
-        base_z = f"(1+{job.drift:.5f}*in/{FPS})" if job.drift > 0 else "1"
-        if punch:
-            cond = "+".join(f"between(in/{FPS},{a:.2f},{b:.2f})" for a, b in job.punch_windows)
-            z = f"{base_z}*if({cond},{zoom:.3f},1)"
+    if zoom and zoom > 1.001 and job.punch_windows:
+        # Emphasis punch-ins: a held zoom during each window, no continuous motion (zoompan snaps to whole
+        # pixels, so slow zooms wobble). In two-panel layouts only the facecam panel zooms; zooming the whole
+        # frame would shift the cam/content seam under the headline and the layout would visibly jump.
+        cond = "+".join(f"between(in/{FPS},{a:.2f},{b:.2f})" for a, b in job.punch_windows)
+        zp = f"zoompan=z='if({cond},{zoom:.3f},1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1"
+        panel = _cam_panel(job.reframes)
+        if panel:
+            y, h = panel
+            chains.append(f"[{v}]split=2[vbase][vtop];[vtop]crop={OUT_W}:{h}:0:{y},{zp}:s={OUT_W}x{h}:fps={FPS}[vtopz];"
+                          f"[vbase][vtopz]overlay=0:{y}[vz]")
         else:
-            z = base_z
-        chains.append(
-            f"[{v}]zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-            f":d=1:s={OUT_W}x{OUT_H}:fps={FPS}[vz]"
-        )
+            chains.append(f"[{v}]{zp}:s={OUT_W}x{OUT_H}:fps={FPS}[vz]")
         v = "vz"
     overlay_base = len(job.pieces) * (1 if job.info.has_audio else 2)
     for k, ov in enumerate(job.overlays):

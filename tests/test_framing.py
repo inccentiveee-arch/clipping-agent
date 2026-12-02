@@ -188,7 +188,8 @@ def test_big_numbers_are_blown_up():
     assert not any(re.search(r"\\fs\d", l) for l in lines if "SECONDS" in l)  # normal words keep their size
 
 
-def test_render_command_has_stack_drift_and_compressor(tmp_path):
+def test_punch_ins_zoom_only_the_cam_panel(tmp_path):
+    """Full-frame zooms shifted the cam/game seam under the headline and read as a glitchy, moving frame."""
     from clipper.media.overlay import Overlay
     from clipper.media.reframe import default_stack
     from clipper.media.render import RenderJob, build_command
@@ -196,19 +197,29 @@ def test_render_command_has_stack_drift_and_compressor(tmp_path):
     info = MediaInfo(duration=30, width=1920, height=1080, fps=30, has_audio=True)
     style = preset_playbook("irl_streamer").edit_style
 
-    def filters(geo):
-        plan = plan_reframe(Path("/nonexistent.mp4"), info, 0, 5, [], force="stack",
-                            cam_box=(0.04, 0.04, 0.25, 0.2), stack=geo)
+    def filters(plan, punch=((1.0, 2.0),)):
         job = RenderJob(src=Path("in.mp4"), info=info, pieces=[(1, 3), (5, 9)], reframes=[plan, plan],
-                        ass_path=None, out_path=tmp_path / "o.mp4", style=style, punch_windows=[(1.0, 2.0)],
-                        overlays=[Overlay(tmp_path / "h.png", 180, 0.0, 6.0)], drift=0.0018)
+                        ass_path=None, out_path=tmp_path / "o.mp4", style=style, punch_windows=list(punch),
+                        overlays=[Overlay(tmp_path / "h.png", 180, 0.0, 6.0)])
         cmd = build_command(job)
         assert cmd.count("-loop") == 1
         return cmd[cmd.index("-filter_complex") + 1]
 
-    fc = filters(default_stack(0.26))  # cam at the top, game below: a plain vstack, no background
+    def stack(geo):
+        return plan_reframe(Path("/nonexistent.mp4"), info, 0, 5, [], force="stack",
+                            cam_box=(0.04, 0.04, 0.25, 0.2), stack=geo)
+
+    fc = filters(stack(default_stack(0.26)))  # cam at the top, game below: a plain vstack, no background
     assert "vstack=inputs=2" in fc and "boxblur" not in fc and "scale=1080:498" in fc and "scale=1080:1422" in fc
-    assert "(1+0.00180*in/30)" in fc and "acompressor" in fc and "loudnorm=I=-14" in fc
+    assert "crop=1080:498:0:0,zoompan" in fc and "s=1080x498" in fc and "overlay=0:0[vz]" in fc
+    assert "s=1080x1920" not in fc and "in/30)" not in fc.split("between")[0]  # no full-frame zoom, no drift
+    assert "acompressor" in fc and "loudnorm=I=-14" in fc
+    assert "zoompan" not in filters(stack(default_stack(0.26)), punch=())  # no punch-ins: nothing moves
+
     floating = default_stack(0.26, content_share=0.37, top=350)  # panels over a blurred background
-    fc = filters(floating)
+    fc = filters(stack(floating))
     assert "split=3" in fc and f"overlay=0:{floating[0]}" in fc and f"overlay=0:{floating[2]}" in fc
+    assert f"crop=1080:{floating[1]}:0:{floating[0]},zoompan" in fc
+
+    fc = filters(ReframePlan(mode="blur_pad"))  # one-panel layouts still zoom the whole frame
+    assert "s=1080x1920" in fc
