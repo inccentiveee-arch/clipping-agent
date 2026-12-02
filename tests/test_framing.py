@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -63,15 +64,20 @@ def test_headline_lines_are_balanced():
 def test_long_single_word_captions_shrink_to_fit():
     assert fit_size("FERRARI", "Anton", 180) == 180
     assert fit_size("SUPERCALIFRAGILISTICEXPIALIDOCIOUS", "Anton", 180) < 180
-    style = preset_playbook("irl_streamer").edit_style
+    style = preset_playbook("irl_streamer").alt_edit_style  # Lacy's own one-word Anton look
     ass = build_ass([TimedWord(0, 0.5, "supercalifragilisticexpialidocious")], style, 2.0, "split", split_top_h=920)
     assert "\\fs" in ass and "Style: Cap,Anton,180" in ass
 
 
-def test_lacy_presets_match_research():
+def test_lacy_presets_follow_feedback():
     pb = preset_playbook("irl_streamer")
-    assert pb.edit_style.captions.words_per_chunk == 1 and pb.edit_style.captions.font_size >= 170
-    assert pb.alt_edit_style.hook_banner and not pb.alt_edit_style.captions.enabled  # fan pages: headline only
+    main, alt = pb.edit_style, pb.alt_edit_style
+    # main: small cam (~1/4 of the frame), persistent boxed headline, punchy 2-word captions
+    assert main.layout == "stack" and main.split_cam_share <= 0.3
+    assert main.hook_banner and main.hook_banner_seconds == 0 and main.hook_banner_style == "tiktok_box"
+    assert main.captions.words_per_chunk == 2 and main.captions.highlight_color.upper() == "#FFD600"
+    # challenger: Lacy's own channel look (one huge word at a time, no headline)
+    assert alt.captions.words_per_chunk == 1 and alt.captions.font_size >= 170 and not alt.hook_banner
 
 
 def test_audio_decodes_without_pyav(tmp_path):
@@ -81,3 +87,83 @@ def test_audio_decodes_without_pyav(tmp_path):
                     "sine=frequency=300:duration=2", str(f)], check=True)
     a = load_audio(f)
     assert a.dtype == np.float32 and 30_000 < len(a) < 34_000 and float(np.abs(a).max()) > 0.1
+
+
+# ---------------------------------------------------------------- second practice clip (GTA 6 launch)
+
+def test_headline_emoji_use_the_3d_set():
+    from clipper.media.overlay import _emoji_img, _fluent_index
+
+    idx = _fluent_index()
+    for e in ("😭", "😳", "💀", "🔥"):
+        assert e in idx, e
+    img = _emoji_img("😭", 64)
+    assert img is not None and img.height == 64 and img.mode == "RGBA"
+
+
+def test_headline_emphasis_markup():
+    from clipper.media.overlay import _tokens
+
+    toks = _tokens("Lacy's reaction when *GTA 6* finally dropped 😭")
+    assert [w for w, e in toks if e] == ["GTA", "6"]
+    assert ("finally", False) in toks and ("😭", False) in toks
+    assert _tokens("pays *$500K*") == [("pays", False), ("$500K", True)]
+
+
+def test_headline_png_renders(tmp_path):
+    from PIL import Image
+
+    from clipper.media.overlay import YELLOW, render_headline
+
+    path, h = render_headline("Lacy's reaction when *GTA 6* finally dropped 😭", "tiktok_box", tmp_path / "h.png")
+    img = Image.open(path).convert("RGBA")
+    assert img.height == h and 80 < h < 400 and img.width <= 1080
+    px = np.asarray(img)
+    yellow = (abs(px[..., 0].astype(int) - YELLOW[0]) < 10) & (abs(px[..., 1].astype(int) - YELLOW[1]) < 10) \
+        & (px[..., 2] < 40) & (px[..., 3] > 200)
+    assert yellow.sum() > 500  # the highlighted phrase got its marker
+
+
+def test_stack_layout_defaults_to_the_screen_beside_the_cam():
+    from clipper.media.reframe import default_stack
+
+    geo = default_stack(0.26)
+    cam_y, cam_h, content_y, content_h = geo
+    assert content_y == cam_y + cam_h and content_y + content_h <= 1920 and cam_h < 1920 * 0.3
+    info = MediaInfo(duration=30, width=1920, height=1080, fps=30, has_audio=True)
+    plan = plan_reframe(Path("/nonexistent.mp4"), info, 0, 10, [], force="stack",
+                        cam_box=(0.04, 0.04, 0.25, 0.2), stack=geo)
+    assert plan.mode == "stack"
+    (cx, cy, cw, ch), (gx, gy, gw, gh) = plan.stack_boxes(1920, 1080)
+    assert abs(cw / ch - 1080 / cam_h) < 0.02 and abs(gw / gh - 1080 / content_h) < 0.02
+    assert gx >= int(0.29 * 1920) - 1 and gx + gw <= 1920  # never shows the facecam twice
+
+
+def test_big_numbers_are_blown_up():
+    style = preset_playbook("irl_streamer").edit_style
+    ass = build_ass([TimedWord(0, 0.6, "10,"), TimedWord(1.0, 1.4, "seconds"), TimedWord(1.4, 1.8, "left")],
+                    style, 3.0, "stack", split_top_h=900)
+    lines = [l for l in ass.splitlines() if l.startswith("Dialogue")]
+    number = next(l for l in lines if "10," in l)
+    assert f"\\fs{int(style.captions.font_size * 2.3)}" in number and "&H0000D6FF" in number
+    assert not any(re.search(r"\\fs\d", l) for l in lines if "SECONDS" in l)  # normal words keep their size
+
+
+def test_render_command_has_stack_drift_and_compressor(tmp_path):
+    from clipper.media.overlay import Overlay
+    from clipper.media.reframe import default_stack
+    from clipper.media.render import RenderJob, build_command
+
+    info = MediaInfo(duration=30, width=1920, height=1080, fps=30, has_audio=True)
+    geo = default_stack(0.26)
+    style = preset_playbook("irl_streamer").edit_style
+    plan = plan_reframe(Path("/nonexistent.mp4"), info, 0, 5, [], force="stack",
+                        cam_box=(0.04, 0.04, 0.25, 0.2), stack=geo)
+    job = RenderJob(src=Path("in.mp4"), info=info, pieces=[(1, 3), (5, 9)], reframes=[plan, plan], ass_path=None,
+                    out_path=tmp_path / "o.mp4", style=style, punch_windows=[(1.0, 2.0)],
+                    overlays=[Overlay(tmp_path / "h.png", 180, 0.0, 6.0)], drift=0.0018)
+    cmd = build_command(job)
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "split=3" in fc and f"overlay=0:{geo[0]}" in fc and f"overlay=0:{geo[2]}" in fc
+    assert "(1+0.00180*in/30)" in fc and "acompressor" in fc and "loudnorm=I=-14" in fc
+    assert cmd.count("-loop") == 1

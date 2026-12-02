@@ -49,11 +49,19 @@
 - **`style_preset: trading_split` (TJR page):**
   - Split with a 52% facecam panel, a persistent TikTok-style headline on the seam with an optional quote line, and captions off.
   - The A/B alternate adds single-word captions under the chart.
-- **`style_preset: irl_streamer` (Lacy page):**
-  - Auto layout, one-word Anton captions with no highlight, and `*SOUND*` captions from the producer.
-  - The A/B alternate is the fan-page look: a persistent context headline with blurred background.
+- **`style_preset: irl_streamer` (Lacy page), revised after the practice clips:**
+  - Main look is the `stack` layout:
+    - a bold TikTok-box headline at the top, with the key phrase in a yellow marker (`*GTA 6*`) and a 3D emoji (Fluent 3D set, not Android's Noto);
+    - a short full-width facecam (about 26% of the frame; the first try at 48% was too big);
+    - the game or screen beside the cam, full width, over a darkened blur;
+    - two-word Poppins Black captions with the active word in yellow and a pop;
+    - numbers on their own at 2.3x size in yellow (countdowns, money);
+    - a slow push-in between punch-ins, and a compressor before loudness normalization so screams don't drown the speech.
+  - The A/B alternate is Lacy's own channel look: one huge Anton word at a time and no headline.
 - **Producer:**
-  - Writes headlines in the style above: sentence case, CAPS on the stakes, one emoji.
+  - Writes headlines in the style above: sentence case, the stakes in a `*highlighted*` phrase, one emoji.
+  - Pushes the curiosity gap with the most extreme true detail, but never claims anything the clip doesn't show.
+  - Opens on the loudest or most surprising second (cold open) when there is one.
   - Adds quote lines and `*SOUND*` descriptors for non-speech moments.
 - **Analyst:** now records speaker color coding, sound-descriptor captions, persistent headlines and split ratio, so future breakdowns capture these traits automatically.
 

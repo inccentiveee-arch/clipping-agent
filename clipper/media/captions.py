@@ -101,7 +101,7 @@ def chunk_words(words: list[TimedWord], per_chunk: int, max_chars: int = 16, gap
 
 
 def caption_y(position: str, layout_mode: str, split_top_h: int = 960) -> int:
-    if layout_mode == "split":
+    if layout_mode in ("split", "stack"):
         # Classic streamer-clip look: captions sit on the seam between facecam and gameplay.
         seam = split_top_h
         return {"upper": seam, "center": seam, "lower_third": int(seam + (H - seam) * 0.62)}.get(position, seam)
@@ -177,8 +177,12 @@ def build_ass(
             intro = ""
             if wi == 0 and c.animation == "pop_scale":
                 intro = r"\fscx80\fscy80\t(0,90,\fscx100\fscy100)"
-            fit = fit_size(" ".join(texts), c.font, size)
-            if fit < size:
+            big = len(chunk) == 1 and NUMBER_RE.match(texts[0]) is not None
+            want = int(size * 2.3) if big else size  # countdowns and money land harder when they are huge
+            fit = fit_size(" ".join(texts), c.font, want)
+            if big:
+                intro += f"\\c{hl}"
+            if fit != size:
                 intro += f"\\fs{fit}"
             lines.append(
                 f"Dialogue: 1,{ts(start)},{ts(end)},Cap,,0,0,0,,{{\\an5\\pos({W // 2},{y}){intro}}}" + " ".join(parts)
@@ -188,6 +192,8 @@ def build_ass(
         lines.append(f"Dialogue: 0,{ts(0)},{ts(duration)},Mark,,0,0,0,,{clean(watermark)}")
     return "\n".join(lines) + "\n"
 
+
+NUMBER_RE = re.compile(r"^\$?\d[\d,.]*[KMB%]?[,.!?]?$", re.IGNORECASE)
 
 FONT_FILES = {
     "Anton": "Anton-Regular.ttf",

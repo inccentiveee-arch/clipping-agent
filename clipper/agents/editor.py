@@ -21,7 +21,7 @@ from ..llm import image_block, text_block
 from ..media.captions import add_sound_captions, build_ass, map_words, write_ass
 from ..media.overlay import Overlay, render_headline
 from ..media.probe import detect_cuts, grab_frames, probe
-from ..media.reframe import plan_reframe
+from ..media.reframe import default_stack, plan_reframe
 from ..media.render import RenderJob, render
 from ..media import download as dl
 from ..media.signals import refine_offset
@@ -103,6 +103,8 @@ class Editor:
         file_pieces = [(a - file_offset, b - file_offset) for a, b in pieces]  # timeline of the file on disk
 
         top_h = int(min(max(style.split_cam_share, 0.35), 0.6) * 1920) // 2 * 2
+        stack = default_stack(cam_share=min(max(style.split_cam_share, 0.18), 0.34)) if style.layout == "stack" else None
+        seam = stack[2] if stack else top_h  # captions sit on the cam/content seam
         out_dir = self.ctx.path("renders", account.id)
         src_cfg = account.source_named(src["source_name"])
         cam_box = tuple(src_cfg.facecam_box) if src_cfg and src_cfg.facecam_box else None
@@ -111,7 +113,7 @@ class Editor:
             tr = load_source_transcript(self.ctx, src, account.language or None)
             reframes = [
                 plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout, split_top_h=top_h,
-                             cam_box=cam_box)
+                             cam_box=cam_box, stack=stack)
                 for a, b in file_pieces
             ]
             words = map_words(tr.words_between(min(a for a, _ in pieces), max(b for _, b in pieces)), pieces)
@@ -128,11 +130,13 @@ class Editor:
             overlays, avoid = self._headline(row["id"], plan, style, reframes[-1], info, duration, out_dir)
             ass = write_ass(out_dir / f"{row['id']}.ass", build_ass(
                 words, style, duration, layout_mode=reframes[-1].mode, watermark=account.watermark,
-                caption_y_shift=caption_shift, size_scale=size_scale, split_top_h=top_h, avoid=avoid,
+                caption_y_shift=caption_shift, size_scale=size_scale, split_top_h=seam, avoid=avoid,
             ))
             job = RenderJob(src=media, info=info, pieces=file_pieces, reframes=reframes, ass_path=ass,
                             out_path=out_dir / f"{row['id']}.mp4", style=style, punch_windows=windows,
-                            overlays=overlays)
+                            overlays=overlays,
+                            # slow push-in keeps the stack look moving between cuts (+~5% over 28 s)
+                            drift=0.0018 if style.layout == "stack" else 0.0)
             render(job)
         job.out_path.with_suffix(".json").write_text(json.dumps({
             "layout": [r.mode for r in reframes],
@@ -151,7 +155,9 @@ class Editor:
             return [], None
         path, h = render_headline(plan.on_screen_hook, style.hook_banner_style, out_dir / f"{clip_id}_headline.png",
                                   quote=plan.quote_line)
-        if reframe.mode == "split":
+        if reframe.mode == "stack" and reframe.stack:
+            y = max(150, reframe.stack[0] - h - 24)  # headline zone above the cam, below the app's top bar
+        elif reframe.mode == "split":
             # Sit just above the seam, overlapping it slightly: the top of the content panel (a tweet's
             # text, a chart's header) usually carries the context and should stay readable.
             y = reframe.top_h - h + 14

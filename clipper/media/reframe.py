@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 
-Mode = Literal["face_crop", "blur_pad", "native", "split"]
+Mode = Literal["face_crop", "blur_pad", "native", "split", "stack"]
 
 # Split layout (facecam on top, gameplay / chart below) on the 1080x1920 canvas. The top panel's
 # height comes from EditStyle.split_cam_share (TJR's own clips use ~52%); this is the default.
@@ -52,18 +52,38 @@ class ReframePlan:
     content_cx: float = 0.5                                     # split: center of the content crop
     content_box: tuple[float, float, float, float] | None = None  # split: explicit content region (x, y, w, h)
     top_h: int = SPLIT_TOP_H                                    # split: facecam panel height on the canvas
+    # stack: (cam_y, cam_h, content_y, content_h) on the 1080x1920 canvas. Full-width cam and content
+    # panels stacked over a blurred background, leaving room above for the headline.
+    stack: tuple[int, int, int, int] | None = None
 
     @property
     def bottom_h(self) -> int:
         return 1920 - self.top_h
 
+    def stack_boxes(self, src_w: int, src_h: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+        """Pixel crops for the stack layout's cam and content panels."""
+        assert self.cam_box is not None and self.stack is not None
+        _, cam_h, _, content_h = self.stack
+        cam = self._fit(self.cam_box, src_w, src_h, 1080 / cam_h)
+        if self.content_box is not None:
+            return cam, self._fit(self.content_box, src_w, src_h, 1080 / content_h)
+        # Default: the screen beside the facecam overlay, so the streamer isn't shown twice.
+        x, _, w, _ = self.cam_box
+        region = (x + w, 0.0, 1.0 - (x + w), 1.0) if x + w / 2 < 0.5 else (0.0, 0.0, x, 1.0)
+        if region[2] < 0.4:  # cam isn't an overlay in a corner: use the whole frame
+            region = (0.0, 0.0, 1.0, 1.0)
+        return cam, self._fit(region, src_w, src_h, 1080 / content_h, inside=True)
+
     @staticmethod
-    def _fit(box: tuple[float, float, float, float], src_w: int, src_h: int, aspect: float
-             ) -> tuple[int, int, int, int]:
-        """Pixel crop around `box` (normalized) with exactly `aspect` (w/h), kept inside the frame."""
+    def _fit(box: tuple[float, float, float, float], src_w: int, src_h: int, aspect: float,
+             inside: bool = False) -> tuple[int, int, int, int]:
+        """Pixel crop around `box` (normalized) with exactly `aspect` (w/h), kept inside the frame.
+
+        inside=False grows the box to the aspect (shows everything in it); inside=True shrinks it
+        (never shows anything outside it, e.g. the facecam next to the game area)."""
         x, y, w, h = box[0] * src_w, box[1] * src_h, box[2] * src_w, box[3] * src_h
         cx, cy = x + w / 2, y + h / 2
-        if w / h > aspect:
+        if (w / h > aspect) != inside:
             h = w / aspect
         else:
             w = h * aspect
@@ -164,6 +184,13 @@ def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_wid
     return out
 
 
+def default_stack(cam_share: float = 0.26, content_share: float = 0.37, top: int = 410) -> tuple[int, int, int, int]:
+    """Stack geometry: headline zone above `top`, then a short full-width cam, then the content."""
+    cam_h = int(1920 * cam_share) // 2 * 2
+    content_h = int(1920 * content_share) // 2 * 2
+    return (top, cam_h, top + cam_h, content_h)
+
+
 def drop_static_faces(samples: list[tuple[float, list[Face]]], thumbs: list, min_motion: float = 1.2,
                       radius: float = 0.04) -> list[tuple[float, list[Face]]]:
     """Remove faces that never move: photos in a tweet or thumbnail, posters, profile pictures.
@@ -257,16 +284,30 @@ def is_facecam(faces: list[Face]) -> bool:
 
 
 def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: list[float],
-                 force: Literal["auto", "face_crop", "blur_pad", "split"] = "auto",
+                 force: Literal["auto", "face_crop", "blur_pad", "split", "stack"] = "auto",
                  split_top_h: int = SPLIT_TOP_H,
                  cam_box: tuple[float, float, float, float] | None = None,
-                 content_box: tuple[float, float, float, float] | None = None) -> ReframePlan:
+                 content_box: tuple[float, float, float, float] | None = None,
+                 stack: tuple[int, int, int, int] | None = None) -> ReframePlan:
     """cam_box: a known facecam region (from the source's config) skips detection and splits on it.
-    content_box: the region to show in the bottom panel (e.g. a tweet or chart the streamer is reacting to)."""
+    content_box: the region to show in the bottom panel (e.g. a tweet or chart the streamer is reacting to).
+    stack: panel geometry for force="stack" (cam_y, cam_h, content_y, content_h)."""
     if info.is_vertical:
         return ReframePlan(mode="native")
     if force == "blur_pad":
         return ReframePlan(mode="blur_pad")
+    if force == "stack":
+        geo = stack or default_stack()
+        box = cam_box
+        if box is None:
+            thumbs: list = []
+            seen = [f for f in _pick_track(drop_static_faces(sample_faces(path, start, end, thumbs=thumbs), thumbs))
+                    if f is not None]
+            if not seen:
+                return ReframePlan(mode="blur_pad")
+            box = _facecam_box(seen, info.aspect, geo[1])
+        return ReframePlan(mode="stack", face_coverage=1.0, cam_box=tuple(box),
+                           content_box=tuple(content_box) if content_box else None, stack=geo)
     if cam_box is not None and force in ("auto", "split"):
         return ReframePlan(mode="split", face_coverage=1.0, cam_box=tuple(cam_box), top_h=split_top_h,
                            content_box=tuple(content_box) if content_box else None)

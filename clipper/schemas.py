@@ -117,8 +117,8 @@ class CaptionSpec(BaseModel):
 
 
 class EditStyle(BaseModel):
-    layout: Literal["auto", "face_crop", "blur_pad", "split"]
-    split_cam_share: float = Field(description="Height share of the facecam panel in split layout, 0.35-0.6")
+    layout: Literal["auto", "face_crop", "blur_pad", "split", "stack"]
+    split_cam_share: float = Field(description="Height share of the facecam panel: split 0.35-0.6; stack 0.2-0.32")
     pad_background: Literal["blur", "black"] = Field(description="Background behind a centered 16:9 frame")
     captions: CaptionSpec
     hook_banner: bool
@@ -329,22 +329,26 @@ def preset_playbook(name: str, min_s: int = 20, max_s: int = 60) -> Playbook:
         # top, screen content bottom) for reactions. ONE word at a time, tall condensed caps, white with a
         # thin outline, mid-frame; *SOUND DESCRIPTORS* for non-speech moments; no headline banner (the post
         # title carries the hook).
-        # Single words run ~35-45% of the frame width on his channel, hence the large size.
+        # Main look (Dec 2026 practice-clip feedback: cam was too big, plain headline didn't pop):
+        # stack layout = bold TikTok-box headline with a yellow-highlighted key phrase and 3D emoji on top,
+        # a short full-width cam (~26%), the full-width game/content under it; 2-word Poppins captions with a
+        # yellow active word and pop, big yellow numbers, slow push-in plus punch-ins.
         pb.edit_style = _style(
+            layout="stack", split_cam_share=0.26, hook_banner=True, hook_banner_seconds=0,
+            hook_banner_style="tiktok_box", punch_in_zoom=1.07,
+            captions={"enabled": True, "font": "Poppins Black", "font_size": 104, "words_per_chunk": 2,
+                      "uppercase": True, "position": "center", "primary_color": "#FFFFFF",
+                      "highlight_color": "#FFD600", "outline_width": 7, "animation": "pop_scale"},
+        )
+        # Lacy's own channel look, kept as the A/B challenger: raw layout, ONE word at a time in tall
+        # condensed caps (single words ~35-45% of frame width), no headline - the title carries the hook.
+        pb.alt_edit_style = _style(
             layout="auto", split_cam_share=0.48, hook_banner=False, punch_in_zoom=1.06,
             captions={"enabled": True, "font": "Anton", "font_size": 180, "words_per_chunk": 1, "uppercase": True,
                       "position": "center", "primary_color": "#FFFFFF", "highlight_color": "#FFFFFF",
                       "outline_width": 6, "animation": "none"},
         )
-        # Fan-page variant (Apollowaffles): centered 16:9 over blur + a persistent TikTok-style context
-        # headline, casual tone with emoji, and no word-by-word captions.
-        pb.alt_edit_style = _style(
-            layout="auto", pad_background="blur", hook_banner=True, hook_banner_seconds=0,
-            hook_banner_style="tiktok_box", punch_in_zoom=1.0,
-            captions={"enabled": False, "font": "Anton", "font_size": 110, "words_per_chunk": 2, "uppercase": True,
-                      "position": "lower_third", "animation": "none", "outline_width": 5},
-        )
-        pb.alt_style_hypothesis = "A persistent context headline may beat a title-only hook for viewers who don't know Lacy."
+        pb.alt_style_hypothesis = "Lacy's own raw one-word-caption look may feel more authentic to his core fans."
         pb.thesis = ("Top Lacy clips are personal storylines and IRL moments with his friends (Marlon, Adapt, the CORE crew): "
                      "big purchases, pranks, crashouts, award/event moments. Titles name the conflict in caps "
                      "('Lacy Had to FIRE His Cameraman'), the edit stays raw and fast with one-word captions.")

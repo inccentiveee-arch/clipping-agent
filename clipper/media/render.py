@@ -34,6 +34,7 @@ class RenderJob:
     style: EditStyle
     punch_windows: list[tuple[float, float]] = field(default_factory=list)  # output timeline
     overlays: list[Overlay] = field(default_factory=list)                   # headline PNGs
+    drift: float = 0.0  # slow push-in, zoom gained per second (0.002 = +5% over 25 s)
     preset: str = "medium"
     crf: int = 20
 
@@ -68,6 +69,18 @@ def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan, style: EditSt
             f"[cam{i}]crop={cw}:{ch}:{cx}:{cy},scale={OUT_W}:{plan.top_h}:flags=lanczos,setsar=1[camp{i}];"
             f"[game{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{plan.bottom_h}:flags=lanczos,setsar=1[gamep{i}];"
             f"[camp{i}][gamep{i}]vstack=inputs=2,setsar=1,fps={FPS}[v{i}]"
+        )
+    if plan.mode == "stack":
+        cam_y, cam_h, content_y, content_h = plan.stack
+        (cx, cy, cw, ch), (gx, gy, gw, gh) = plan.stack_boxes(info.width, info.height)
+        return (
+            f"{base},split=3[bg{i}][cam{i}][game{i}];"
+            f"[bg{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,"
+            f"crop={OUT_W}:{OUT_H},boxblur=30:5,eq=brightness=-0.28:saturation=1.15[bgb{i}];"
+            f"[cam{i}]crop={cw}:{ch}:{cx}:{cy},scale={OUT_W}:{cam_h}:flags=lanczos,setsar=1[camp{i}];"
+            f"[game{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{content_h}:flags=lanczos,setsar=1[gamep{i}];"
+            f"[bgb{i}][camp{i}]overlay=0:{cam_y}[s1{i}];[s1{i}][gamep{i}]overlay=0:{content_y},"
+            f"setsar=1,fps={FPS}[v{i}]"
         )
     if plan.mode == "native":
         return (
@@ -114,10 +127,17 @@ def build_command(job: RenderJob) -> list[str]:
 
     v = "vc"
     zoom = job.style.punch_in_zoom
-    if zoom and zoom > 1.001 and job.punch_windows:
-        cond = "+".join(f"between(in/{FPS},{a:.2f},{b:.2f})" for a, b in job.punch_windows)
+    punch = zoom and zoom > 1.001 and job.punch_windows
+    if punch or job.drift > 0:
+        # Slow push-in over the whole clip (keeps the frame moving) times emphasis punch-ins.
+        base_z = f"(1+{job.drift:.5f}*in/{FPS})" if job.drift > 0 else "1"
+        if punch:
+            cond = "+".join(f"between(in/{FPS},{a:.2f},{b:.2f})" for a, b in job.punch_windows)
+            z = f"{base_z}*if({cond},{zoom:.3f},1)"
+        else:
+            z = base_z
         chains.append(
-            f"[{v}]zoompan=z='if({cond},{zoom:.3f},1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+            f"[{v}]zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
             f":d=1:s={OUT_W}x{OUT_H}:fps={FPS}[vz]"
         )
         v = "vz"
@@ -141,7 +161,10 @@ def build_command(job: RenderJob) -> list[str]:
         )
         v = "vp"
     chains.append(f"[{v}]format=yuv420p[vout]")
-    chains.append("[ac]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
+    # Streams swing from mumbling to screaming: compress first so speech stays audible and screams don't
+    # blow out, then normalize to the platforms' -14 LUFS.
+    chains.append("[ac]acompressor=threshold=0.1:ratio=4:attack=5:release=200:makeup=2,"
+                  "loudnorm=I=-14:TP=-1.5:LRA=9,aresample=48000[aout]")
 
     cmd += [
         "-filter_complex", ";".join(chains),
