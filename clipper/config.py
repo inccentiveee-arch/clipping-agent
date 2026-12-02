@@ -48,13 +48,16 @@ class Source(BaseModel):
     # frame (e.g. [0.06, 0.0, 0.2, 0.29] = top-left). Set once per streamer; skips face detection, which
     # can be fooled by faces in images on screen.
     facecam_box: list[float] | None = None
+    # Optional: the part of the frame to show as the game/screen panel, same format. Default: the
+    # screen beside the facecam overlay.
+    content_box: list[float] | None = None
 
-    @field_validator("facecam_box")
+    @field_validator("facecam_box", "content_box")
     @classmethod
-    def _box(cls, v: list[float] | None) -> list[float] | None:
+    def _box(cls, v: list[float] | None, info) -> list[float] | None:
         if v is not None:
             if len(v) != 4 or not all(0 <= x <= 1 for x in v) or v[2] <= 0 or v[3] <= 0:
-                raise ValueError("facecam_box must be [x, y, w, h], each a fraction of the frame between 0 and 1")
+                raise ValueError(f"{info.field_name} must be [x, y, w, h], each a fraction of the frame between 0 and 1")
         return v
 
     @property

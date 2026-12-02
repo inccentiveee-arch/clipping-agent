@@ -73,6 +73,13 @@ def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan, style: EditSt
     if plan.mode == "stack":
         cam_y, cam_h, content_y, content_h = plan.stack
         (cx, cy, cw, ch), (gx, gy, gw, gh) = plan.stack_boxes(info.width, info.height)
+        if cam_y == 0 and content_y == cam_h and content_y + content_h == OUT_H:  # panels fill the frame
+            return (
+                f"{base},split=2[cam{i}][game{i}];"
+                f"[cam{i}]crop={cw}:{ch}:{cx}:{cy},scale={OUT_W}:{cam_h}:flags=lanczos,setsar=1[camp{i}];"
+                f"[game{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{content_h}:flags=lanczos,setsar=1[gamep{i}];"
+                f"[camp{i}][gamep{i}]vstack=inputs=2,setsar=1,fps={FPS}[v{i}]"
+            )
         return (
             f"{base},split=3[bg{i}][cam{i}][game{i}];"
             f"[bg{i}]crop={gw}:{gh}:{gx}:{gy},scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,"

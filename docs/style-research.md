@@ -51,17 +51,22 @@
   - The A/B alternate adds single-word captions under the chart.
 - **`style_preset: irl_streamer` (Lacy page), revised after the practice clips:**
   - Main look is the `stack` layout:
-    - a bold TikTok-box headline at the top, with the key phrase in a yellow marker (`*GTA 6*`) and a 3D emoji (Fluent 3D set, not Android's Noto);
-    - a short full-width facecam (about 26% of the frame; the first try at 48% was too big);
-    - the game or screen beside the cam, full width, over a darkened blur;
-    - two-word Poppins Black captions with the active word in yellow and a pop;
-    - numbers on their own at 2.3x size in yellow (countdowns, money);
+    - a short full-width facecam at the very top (about 26% of the frame; the first try at 48% was too big);
+    - the game or screen beside the cam filling the rest of the frame;
+    - a plain TikTok white-box headline on the cam/game seam, with no yellow marker and no emoji burned in (see below);
+    - two-word Poppins Black captions with the active word in yellow and a pop, no trailing commas or periods;
+    - numbers on their own caption at 2.3x size in yellow (countdowns, money);
     - a slow push-in between punch-ins, and a compressor before loudness normalization so screams don't drown the speech.
   - The A/B alternate is Lacy's own channel look: one huge Anton word at a time and no headline.
+- **Emoji:**
+  - Viewers read anything but Apple's emoji as "Android", and Apple's artwork isn't licensed for commercial use.
+  - So headlines carry no burned-in emoji by default (`hook_banner_emoji: false`), and the emoji goes in the post title and caption, where each viewer's phone draws its own.
+  - A pack you hold the rights to can be used with `CLIPPER_EMOJI_DIR` (PNGs named by codepoint, e.g. `1f62d.png`).
 - **Producer:**
-  - Writes headlines in the style above: sentence case, the stakes in a `*highlighted*` phrase, one emoji.
+  - Writes headlines in the style above: sentence case, CAPS on the stakes, one emoji (which also goes in the title).
   - Pushes the curiosity gap with the most extreme true detail, but never claims anything the clip doesn't show.
-  - Opens on the loudest or most surprising second (cold open) when there is one.
+  - The first 3 seconds are already the story.
+  - For a build-up with a payoff (countdown, reveal, a bet resolving), it starts on the build and doesn't cold-open on the payoff. The GTA 6 practice clip lost its hook that way.
   - Adds quote lines and `*SOUND*` descriptors for non-speech moments.
 - **Analyst:** now records speaker color coding, sound-descriptor captions, persistent headlines and split ratio, so future breakdowns capture these traits automatically.
 

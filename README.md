@@ -45,7 +45,7 @@ Each page starts from a style based on what actually performs for that kind of s
 | `style_preset` | Looks like | Main style | A/B alternate |
 |---|---|---|---|
 | `trading_split` | TJR's channel | Facecam on top (52%), chart / P&L below, one persistent TikTok-style headline on the seam ("TJR puts 1 MILLION dollars into NVIDIA earnings 😳") plus an optional quote line, no word captions | Same, plus single-word captions |
-| `irl_streamer` | Lacy pages | Stack: boxed headline with a yellow-highlighted phrase and 3D emoji, small full-width cam (~26%), game/screen below, 2-word yellow-highlight captions, huge numbers, `*SCREAMING*`-style sound captions, slow push-in | Lacy's own channel look: raw full-frame / split, one word at a time in condensed caps, no banner |
+| `irl_streamer` | Lacy pages | Stack: small full-width cam (~26%) at the very top, game/screen filling the rest, plain white-box headline on the seam, 2-word yellow-highlight captions, huge numbers, `*SCREAMING*`-style sound captions, slow push-in | Lacy's own channel look: raw full-frame / split, one word at a time in condensed caps, no banner |
 | `default` | generic | Two-word pop captions + 3s hook banner | Three-word karaoke captions |
 
 Headlines are rendered with TikTok Sans and real color emoji. From there the strategist keeps or changes the style based on what your posts actually do.

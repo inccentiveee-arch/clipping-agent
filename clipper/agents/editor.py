@@ -108,12 +108,13 @@ class Editor:
         out_dir = self.ctx.path("renders", account.id)
         src_cfg = account.source_named(src["source_name"])
         cam_box = tuple(src_cfg.facecam_box) if src_cfg and src_cfg.facecam_box else None
+        content_box = tuple(src_cfg.content_box) if src_cfg and src_cfg.content_box else None
         with heavy_job():
             info = probe(media)
             tr = load_source_transcript(self.ctx, src, account.language or None)
             reframes = [
                 plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout, split_top_h=top_h,
-                             cam_box=cam_box, stack=stack)
+                             cam_box=cam_box, content_box=content_box, stack=stack)
                 for a, b in file_pieces
             ]
             words = map_words(tr.words_between(min(a for a, _ in pieces), max(b for _, b in pieces)), pieces)
@@ -154,9 +155,13 @@ class Editor:
         if not (style.hook_banner and plan.on_screen_hook.strip()):
             return [], None
         path, h = render_headline(plan.on_screen_hook, style.hook_banner_style, out_dir / f"{clip_id}_headline.png",
-                                  quote=plan.quote_line)
+                                  quote=plan.quote_line, emoji=style.hook_banner_emoji)
         if reframe.mode == "stack" and reframe.stack:
-            y = max(150, reframe.stack[0] - h - 24)  # headline zone above the cam, below the app's top bar
+            cam_y, _, seam, _ = reframe.stack
+            if cam_y >= h + 174:
+                y = cam_y - h - 24  # headline zone above the cam, below the app's top bar
+            else:
+                y = seam - h // 2  # cam at the very top: the headline straddles the cam/game seam
         elif reframe.mode == "split":
             # Sit just above the seam, overlapping it slightly: the top of the content panel (a tweet's
             # text, a chart's header) usually carries the context and should stay readable.

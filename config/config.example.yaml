@@ -59,6 +59,8 @@ accounts:
         # Optional: his facecam's spot in his gaming layout ([x, y, w, h] fractions of the frame). Leave unset
         # if he mixes IRL (full-frame camera) and gaming streams; detection then finds the live face itself.
         # facecam_box: [0.09, 0.08, 0.14, 0.21]
+        # Optional: the part of the frame shown as the game panel (default: the screen beside his cam).
+        # content_box: [0.3, 0.0, 0.43, 1.0]
     platforms:
       - platform: tiktok
         tiktok_privacy_level: PUBLIC_TO_EVERYONE   # SELF_ONLY until your TikTok app passes audit

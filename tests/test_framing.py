@@ -76,6 +76,7 @@ def test_lacy_presets_follow_feedback():
     assert main.layout == "stack" and main.split_cam_share <= 0.3
     assert main.hook_banner and main.hook_banner_seconds == 0 and main.hook_banner_style == "tiktok_box"
     assert main.captions.words_per_chunk == 2 and main.captions.highlight_color.upper() == "#FFD600"
+    assert not main.hook_banner_emoji  # no non-Apple emoji burned into the video
     # challenger: Lacy's own channel look (one huge word at a time, no headline)
     assert alt.captions.words_per_chunk == 1 and alt.captions.font_size >= 170 and not alt.hook_banner
 
@@ -110,26 +111,55 @@ def test_headline_emphasis_markup():
     assert _tokens("pays *$500K*") == [("pays", False), ("$500K", True)]
 
 
-def test_headline_png_renders(tmp_path):
+def _yellow_px(path) -> int:
     from PIL import Image
 
-    from clipper.media.overlay import YELLOW, render_headline
+    from clipper.media.overlay import YELLOW
 
-    path, h = render_headline("Lacy's reaction when *GTA 6* finally dropped 😭", "tiktok_box", tmp_path / "h.png")
-    img = Image.open(path).convert("RGBA")
-    assert img.height == h and 80 < h < 400 and img.width <= 1080
-    px = np.asarray(img)
-    yellow = (abs(px[..., 0].astype(int) - YELLOW[0]) < 10) & (abs(px[..., 1].astype(int) - YELLOW[1]) < 10) \
-        & (px[..., 2] < 40) & (px[..., 3] > 200)
-    assert yellow.sum() > 500  # the highlighted phrase got its marker
+    px = np.asarray(Image.open(path).convert("RGBA")).astype(int)
+    return int(((abs(px[..., 0] - YELLOW[0]) < 10) & (abs(px[..., 1] - YELLOW[1]) < 10) & (px[..., 2] < 40)
+                & (px[..., 3] > 200)).sum())
 
 
-def test_stack_layout_defaults_to_the_screen_beside_the_cam():
+def test_headline_is_plain_unless_highlight_is_asked_for(tmp_path):
+    from PIL import Image
+
+    from clipper.media.overlay import render_headline
+
+    text = "Lacy's reaction when *GTA 6* finally dropped 😭"
+    plain, h = render_headline(text, "tiktok_box", tmp_path / "plain.png", emoji=False)
+    assert Image.open(plain).height == h and 80 < h < 400
+    assert _yellow_px(plain) == 0  # user: no yellow marker on the headline
+    marked, _ = render_headline(text, "tiktok_box", tmp_path / "marked.png", highlight=True)
+    assert _yellow_px(marked) > 500
+
+
+def test_headline_emoji_can_be_dropped_or_come_from_your_own_pack(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from clipper.media import overlay
+
+    with_emoji, _ = overlay.render_headline("GTA 6 is out 😭", "tiktok_box", tmp_path / "a.png")
+    without, _ = overlay.render_headline("GTA 6 is out 😭", "tiktok_box", tmp_path / "b.png", emoji=False)
+    assert Image.open(without).getbbox()[2] < Image.open(with_emoji).getbbox()[2]  # emoji gone -> narrower
+
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    Image.new("RGBA", (72, 72), (0, 200, 255, 255)).save(pack / "1f62d.png")
+    monkeypatch.setenv("CLIPPER_EMOJI_DIR", str(pack))
+    overlay._emoji_img.cache_clear()
+    img = overlay._emoji_img("😭", 64)
+    assert img.size == (64, 64) and img.getpixel((32, 32)) == (0, 200, 255, 255)
+    assert overlay._custom_emoji_file("🔥") is None  # not in the pack -> falls back to the bundled set
+    overlay._emoji_img.cache_clear()
+
+
+def test_stack_layout_puts_the_cam_at_the_top_and_fills_with_the_game():
     from clipper.media.reframe import default_stack
 
     geo = default_stack(0.26)
     cam_y, cam_h, content_y, content_h = geo
-    assert content_y == cam_y + cam_h and content_y + content_h <= 1920 and cam_h < 1920 * 0.3
+    assert cam_y == 0 and content_y == cam_h and content_y + content_h == 1920 and cam_h < 1920 * 0.3
     info = MediaInfo(duration=30, width=1920, height=1080, fps=30, has_audio=True)
     plan = plan_reframe(Path("/nonexistent.mp4"), info, 0, 10, [], force="stack",
                         cam_box=(0.04, 0.04, 0.25, 0.2), stack=geo)
@@ -139,12 +169,21 @@ def test_stack_layout_defaults_to_the_screen_beside_the_cam():
     assert gx >= int(0.29 * 1920) - 1 and gx + gw <= 1920  # never shows the facecam twice
 
 
+def test_content_box_config_validation():
+    ok = Source(name="Lacy", url="u", kind="twitch", authorization="x", content_box=[0.3, 0.0, 0.43, 1.0])
+    assert ok.content_box[3] == 1.0
+    with pytest.raises(ValueError, match="content_box"):
+        Source(name="Lacy", url="u", kind="twitch", authorization="x", content_box=[0.3, 0.0, 2.0, 1.0])
+
+
 def test_big_numbers_are_blown_up():
     style = preset_playbook("irl_streamer").edit_style
-    ass = build_ass([TimedWord(0, 0.6, "10,"), TimedWord(1.0, 1.4, "seconds"), TimedWord(1.4, 1.8, "left")],
-                    style, 3.0, "stack", split_top_h=900)
+    ass = build_ass([TimedWord(0, 0.3, "in"), TimedWord(0.35, 0.6, "10,"), TimedWord(1.0, 1.4, "seconds"),
+                     TimedWord(1.4, 1.8, "left.")], style, 3.0, "stack", split_top_h=498)
     lines = [l for l in ass.splitlines() if l.startswith("Dialogue")]
-    number = next(l for l in lines if "10," in l)
+    shown = [re.sub(r"\{[^}]*\}", "", l.split(",", 9)[9]) for l in lines]
+    assert shown == ["IN", "10", "SECONDS LEFT", "SECONDS LEFT"]  # "10" stands alone; "10," / "LEFT." lose the dot
+    number = lines[1]
     assert f"\\fs{int(style.captions.font_size * 2.3)}" in number and "&H0000D6FF" in number
     assert not any(re.search(r"\\fs\d", l) for l in lines if "SECONDS" in l)  # normal words keep their size
 
@@ -155,15 +194,21 @@ def test_render_command_has_stack_drift_and_compressor(tmp_path):
     from clipper.media.render import RenderJob, build_command
 
     info = MediaInfo(duration=30, width=1920, height=1080, fps=30, has_audio=True)
-    geo = default_stack(0.26)
     style = preset_playbook("irl_streamer").edit_style
-    plan = plan_reframe(Path("/nonexistent.mp4"), info, 0, 5, [], force="stack",
-                        cam_box=(0.04, 0.04, 0.25, 0.2), stack=geo)
-    job = RenderJob(src=Path("in.mp4"), info=info, pieces=[(1, 3), (5, 9)], reframes=[plan, plan], ass_path=None,
-                    out_path=tmp_path / "o.mp4", style=style, punch_windows=[(1.0, 2.0)],
-                    overlays=[Overlay(tmp_path / "h.png", 180, 0.0, 6.0)], drift=0.0018)
-    cmd = build_command(job)
-    fc = cmd[cmd.index("-filter_complex") + 1]
-    assert "split=3" in fc and f"overlay=0:{geo[0]}" in fc and f"overlay=0:{geo[2]}" in fc
+
+    def filters(geo):
+        plan = plan_reframe(Path("/nonexistent.mp4"), info, 0, 5, [], force="stack",
+                            cam_box=(0.04, 0.04, 0.25, 0.2), stack=geo)
+        job = RenderJob(src=Path("in.mp4"), info=info, pieces=[(1, 3), (5, 9)], reframes=[plan, plan],
+                        ass_path=None, out_path=tmp_path / "o.mp4", style=style, punch_windows=[(1.0, 2.0)],
+                        overlays=[Overlay(tmp_path / "h.png", 180, 0.0, 6.0)], drift=0.0018)
+        cmd = build_command(job)
+        assert cmd.count("-loop") == 1
+        return cmd[cmd.index("-filter_complex") + 1]
+
+    fc = filters(default_stack(0.26))  # cam at the top, game below: a plain vstack, no background
+    assert "vstack=inputs=2" in fc and "boxblur" not in fc and "scale=1080:498" in fc and "scale=1080:1422" in fc
     assert "(1+0.00180*in/30)" in fc and "acompressor" in fc and "loudnorm=I=-14" in fc
-    assert cmd.count("-loop") == 1
+    floating = default_stack(0.26, content_share=0.37, top=350)  # panels over a blurred background
+    fc = filters(floating)
+    assert "split=3" in fc and f"overlay=0:{floating[0]}" in fc and f"overlay=0:{floating[2]}" in fc

@@ -1,22 +1,25 @@
-"""Headline overlays rendered as PNG (Pillow): TikTok's own font, glossy 3D emoji, highlighted key words.
+"""Headline overlays rendered as PNG (Pillow): TikTok's own font in TikTok-style boxes.
 
 Styles (docs/style-research.md):
-  tiktok_box    white rounded box per line, heavy black text, soft drop shadow (TikTok's native text look).
-                Words wrapped in *asterisks* get a yellow marker behind them: "Lacy's reaction when *GTA 6* dropped"
-  bold_outline  heavy white text with a thick black outline, *key words* in yellow (classic viral hook text)
+  tiktok_box    white rounded box per line, heavy black text, soft drop shadow (TikTok's native text look)
+  bold_outline  heavy white text with a thick black outline
   plain_white   bold white text, soft shadow, no box ("same age btw.")
   black_box     white text on a translucent black box
   white_box     heavy all-caps black text on white
+With highlight=True, words wrapped in *asterisks* get a yellow marker (boxed styles) or turn yellow.
 An optional quote line ("I blew all of the accounts") sits under the headline.
 
-Emoji come from Microsoft's Fluent 3D set (assets/emoji, MIT licence), which looks far closer to what
-iPhone viewers see than Google's Noto emoji; Noto is only the fallback for emoji not in the set.
-libass can't draw color emoji, which is why headlines aren't ASS subtitles.
+Emoji: viewers expect the iPhone (Apple) set, but Apple's artwork isn't licensed for commercial use, so by
+default headlines carry no emoji and the emoji goes in the post title/caption, where each viewer's phone
+draws its own. A pack you hold the rights to can be used instead: point CLIPPER_EMOJI_DIR at a folder of PNGs
+named by codepoint (1f62d.png, 1f62d-fe0f.png or emoji_u1f62d.png). Fallbacks: Microsoft's Fluent 3D set
+(assets/emoji, MIT), then Noto. libass can't draw color emoji, which is why headlines aren't ASS subtitles.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -95,16 +98,38 @@ def _runs(text: str) -> list[tuple[str, bool]]:
     return out
 
 
+def _custom_emoji_file(seq: str) -> Path | None:
+    """PNG for `seq` in the pack at CLIPPER_EMOJI_DIR (files named by codepoint), if one is configured."""
+    root = os.environ.get("CLIPPER_EMOJI_DIR", "").strip()
+    if not root or not Path(root).is_dir():
+        return None
+    full = [f"{ord(c):x}" for c in seq]
+    bare = [c for c in full if c != "fe0f"]
+    for cps in (full, bare):
+        for name in ("-".join(cps), "_".join(cps), "emoji_u" + "_".join(cps)):
+            f = Path(root) / f"{name}.png"
+            if f.exists():
+                return f
+    return None
+
+
+def _fit_emoji(path: Path, px: int) -> Image.Image:
+    img = Image.open(path).convert("RGBA")
+    bbox = img.getbbox()
+    img = img.crop(bbox) if bbox else img
+    scale = px / img.height
+    return img.resize((max(1, int(img.width * scale)), px), Image.LANCZOS)
+
+
 @lru_cache(maxsize=128)
 def _emoji_img(seq: str, px: int) -> Image.Image | None:
+    custom = _custom_emoji_file(seq)
+    if custom:
+        return _fit_emoji(custom, px)
     idx = _fluent_index()
     name = idx.get(seq) or idx.get(seq.replace("️", "")) or idx.get(seq + "️")
     if name and (EMOJI_DIR / name).exists():
-        img = Image.open(EMOJI_DIR / name).convert("RGBA")
-        bbox = img.getbbox()
-        img = img.crop(bbox) if bbox else img
-        scale = px / img.height
-        return img.resize((max(1, int(img.width * scale)), px), Image.LANCZOS)
+        return _fit_emoji(EMOJI_DIR / name, px)
     ef = _emoji_font()
     if ef is None:
         return None
@@ -234,11 +259,15 @@ def strip_emoji(text: str) -> str:
 
 
 def render_headline(text: str, style: str, out: Path, quote: str = "", font_size: int = 60,
-                    max_width: int = 860) -> tuple[Path, int]:
-    """Render the headline block to a transparent 1080-wide PNG. Returns (path, height)."""
-    text = " ".join(text.split())
-    if not has_emoji_support():
+                    max_width: int = 860, emoji: bool = True, highlight: bool = False) -> tuple[Path, int]:
+    """Render the headline block to a transparent 1080-wide PNG. Returns (path, height).
+
+    emoji=False drops emoji from the burned-in text; highlight=False renders *marked* words like the rest."""
+    if not highlight:
+        text, quote = text.replace("*", ""), quote.replace("*", "")
+    if not (emoji and has_emoji_support()):
         text, quote = strip_emoji(text), strip_emoji(quote)
+    text = " ".join(text.split())
     weight = {"tiktok_box": "ExtraBold", "bold_outline": "Black", "white_box": "Black"}.get(style, "Bold")
     if style == "white_box":
         text = text.upper()

@@ -184,10 +184,15 @@ def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_wid
     return out
 
 
-def default_stack(cam_share: float = 0.26, content_share: float = 0.37, top: int = 410) -> tuple[int, int, int, int]:
-    """Stack geometry: headline zone above `top`, then a short full-width cam, then the content."""
+def default_stack(cam_share: float = 0.26, content_share: float | None = None, top: int = 0
+                  ) -> tuple[int, int, int, int]:
+    """Stack geometry (cam_y, cam_h, content_y, content_h).
+
+    Default: a short full-width cam at the very top and the game/screen filling the rest of the frame
+    (the headline sits on the seam). With `top` > 0 and a `content_share`, both panels float over a
+    blurred background with a headline zone above the cam."""
     cam_h = int(1920 * cam_share) // 2 * 2
-    content_h = int(1920 * content_share) // 2 * 2
+    content_h = 1920 - top - cam_h if content_share is None else int(1920 * content_share) // 2 * 2
     return (top, cam_h, top + cam_h, content_h)
 
 

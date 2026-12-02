@@ -62,6 +62,16 @@ def clean(text: str) -> str:
     return re.sub(r"[{}\\]", "", text).replace("\n", " ").strip()
 
 
+def caption_text(text: str) -> str:
+    """Caption pages drop trailing commas and periods ("7," -> "7"); ! and ? stay."""
+    t = clean(text)
+    return t.rstrip(",.") or t
+
+
+def _is_number(text: str) -> bool:
+    return NUMBER_RE.match(text.strip()) is not None
+
+
 def map_words(words: list[Word], pieces: list[tuple[float, float]]) -> list[TimedWord]:
     """Place source-timeline words onto the output timeline (pieces are concatenated in order)."""
     out: list[TimedWord] = []
@@ -86,6 +96,7 @@ def chunk_words(words: list[TimedWord], per_chunk: int, max_chars: int = 16, gap
         chars = sum(len(x.text) + 1 for x in cur) + len(w.text)
         brk = bool(cur) and (
             w.sfx or cur[-1].sfx  # sound descriptors always stand alone
+            or _is_number(w.text) or _is_number(cur[-1].text)  # so do numbers (blown up in build_ass)
             or len(cur) >= per_chunk
             or chars > max_chars
             or w.start - cur[-1].end > gap
@@ -101,7 +112,12 @@ def chunk_words(words: list[TimedWord], per_chunk: int, max_chars: int = 16, gap
 
 
 def caption_y(position: str, layout_mode: str, split_top_h: int = 960) -> int:
-    if layout_mode in ("split", "stack"):
+    if layout_mode == "stack":
+        # The seam holds the headline; captions sit in the upper part of the game panel.
+        seam = split_top_h
+        return {"upper": seam, "center": int(seam + (H - seam) * 0.25),
+                "lower_third": int(seam + (H - seam) * 0.55)}.get(position, int(seam + (H - seam) * 0.25))
+    if layout_mode == "split":
         # Classic streamer-clip look: captions sit on the seam between facecam and gameplay.
         seam = split_top_h
         return {"upper": seam, "center": seam, "lower_third": int(seam + (H - seam) * 0.62)}.get(position, seam)
@@ -161,7 +177,7 @@ def build_ass(
             nxt = chunks[ci + 1][0].start
             chunk_end = nxt if nxt - chunk[-1].end < 0.5 else min(chunk_end, nxt)
         chunk_end = min(chunk_end, duration)
-        texts = [clean(w.text.upper() if c.uppercase else w.text) for w in chunk]
+        texts = [caption_text(w.text.upper() if c.uppercase else w.text) for w in chunk]
         for wi, w in enumerate(chunk):
             start = w.start if wi else chunk[0].start
             end = chunk[wi + 1].start if wi + 1 < len(chunk) else chunk_end

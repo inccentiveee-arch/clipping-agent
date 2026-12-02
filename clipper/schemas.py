@@ -124,6 +124,10 @@ class EditStyle(BaseModel):
     hook_banner: bool
     hook_banner_seconds: float = Field(description="How long the headline shows; 0 = the whole clip")
     hook_banner_style: Literal["tiktok_box", "plain_white", "black_box", "white_box"]
+    hook_banner_emoji: bool = Field(
+        default=False,
+        description="Draw the headline's emoji into the video. Off by default: only Microsoft/Google emoji can be "
+                    "used commercially and viewers read them as 'Android'; the emoji goes in the post title instead.")
     punch_in_zoom: float = Field(description="Zoom factor for emphasis punch-ins; 1.0 disables")
     punch_in_every_seconds: float = Field(description="Fallback rhythm when the clip plan gives no times; 0 = off")
     progress_bar: bool
