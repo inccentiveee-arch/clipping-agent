@@ -127,6 +127,22 @@ def cmd_serve(args) -> None:
     _team(args).serve()
 
 
+def cmd_watch(args) -> None:
+    """Follow live Twitch streams: every few minutes read the new chat, clip what it reacts to, render it and
+    queue it (posting still follows each page's approval setting). `clipper serve` does this too."""
+    import time as _time
+
+    team = _team(args)
+    every = (args.every or team.ctx.settings.producer.live_poll_minutes) * 60
+    while True:
+        for aid, r in team.live(args.account or None).items():
+            if r:
+                print(f"{aid}: {r}", flush=True)
+        if args.once:
+            return
+        _time.sleep(every)
+
+
 def cmd_step(args) -> None:
     from .agents.analyst import Analyst
     from .agents.editor import Editor
@@ -234,9 +250,11 @@ def cmd_breakdowns(args) -> None:
 
 def cmd_clip(args) -> None:
     """Render one clip by hand with the page's current style (no Claude calls). Good for checking the look."""
+    from .agents.editor import Editor, place_text
     from .media.captions import build_ass, map_words, write_ass
-    from .media.probe import detect_cuts, probe
-    from .media.reframe import plan_reframe
+    from .media.overlay import render_headline
+    from .media.probe import probe
+    from .media.reframe import default_stack
     from .media.render import RenderJob, render
     from .media.transcribe import transcribe
 
@@ -248,26 +266,25 @@ def cmd_clip(args) -> None:
     info = probe(src)
     tr = transcribe(src, team.ctx.settings.whisper, language=acct.language or None)
     top_h = int(min(max(style.split_cam_share, 0.35), 0.6) * 1920) // 2 * 2
-    plan = plan_reframe(src, info, args.start, args.end, detect_cuts(src, args.start, args.end), force=style.layout,
-                        split_top_h=top_h)
-    words = map_words(tr.words_between(args.start, args.end), [(args.start, args.end)])
+    stack = default_stack(cam_share=min(max(style.split_cam_share, 0.18), 0.34)) if style.layout == "stack" else None
+    src_cfg = next((s for s in acct.sources if s.facecam_box), None)
+    cam_box = tuple(src_cfg.facecam_box) if src_cfg else None
+    content_box = tuple(src_cfg.content_box) if src_cfg and src_cfg.content_box else None
+    pieces, _, reframes = Editor.plan_pieces(src, info, [(args.start, args.end)], 0.0, style, top_h, cam_box,
+                                             content_box, stack)
+    duration = args.end - args.start
+    words = map_words(tr.words_between(args.start, args.end), pieces)
     out = Path(args.out or team.ctx.path("renders", acct.id) / f"manual_{src.stem}_{int(args.start)}.mp4")
-    overlays, avoid = [], None
-    if args.hook:
-        from .agents.editor import Editor
-        from .schemas import ClipPlan
-
-        fake = ClipPlan(start=args.start, end=args.end, cold_open_start=0, cold_open_end=0, hook_formula="",
-                        on_screen_hook=args.hook, quote_line=args.quote or "", sound_captions=[], title="",
-                        description="", hashtags=[], why_it_will_retain="", predicted_score=5, experiment="",
-                        punch_in_times=[])
-        overlays, avoid = Editor._headline(out.stem, fake, style, plan, info, args.end - args.start, out.parent)
-    ass = write_ass(out.with_suffix(".ass"), build_ass(words, style, args.end - args.start, plan.mode,
-                                                       watermark=acct.watermark, split_top_h=plan.top_h,
-                                                       avoid=avoid))
-    render(RenderJob(src=src, info=info, pieces=[(args.start, args.end)], reframes=[plan], ass_path=ass,
-                     out_path=out, style=style, overlays=overlays))
-    print(f"rendered {out} (layout {plan.mode}, face coverage {plan.face_coverage:.0%})")
+    headline, hh = None, 0
+    if args.hook and style.hook_banner:
+        headline, hh = render_headline(args.hook, style.hook_banner_style, out.with_name(out.stem + "_headline.png"),
+                                       quote=args.quote or "", emoji=style.hook_banner_emoji)
+    overlays, regions = place_text(headline, hh, style, reframes, pieces, info, duration)
+    ass = write_ass(out.with_suffix(".ass"), build_ass(words, style, duration, reframes[-1].mode,
+                                                       watermark=acct.watermark, regions=regions))
+    render(RenderJob(src=src, info=info, pieces=pieces, reframes=reframes, ass_path=ass, out_path=out,
+                     style=style, overlays=overlays))
+    print(f"rendered {out} (layout {' -> '.join(r.mode for r in reframes)})")
 
 
 # --------------------------------------------------------------------------- main
@@ -299,6 +316,11 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--force", action="store_true", help="strategize even without new data")
         sp.set_defaults(fn=cmd_step, step=name)
 
+    sp = with_accounts(sub.add_parser("watch", help="clip live Twitch streams from chat reactions, a few minutes "
+                                                    "behind live"))
+    sp.add_argument("--every", type=float, default=None, help="minutes between checks (default: settings)")
+    sp.add_argument("--once", action="store_true", help="check once and exit")
+    sp.set_defaults(fn=cmd_watch)
     sp = sub.add_parser("auth", help="connect a page's platform account")
     sp.add_argument("platform", choices=["youtube", "tiktok", "instagram"])
     sp.add_argument("--account", "-a", required=True)

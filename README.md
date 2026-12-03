@@ -26,9 +26,21 @@ An autonomous team of AI agents that runs several short-form clip pages at the s
 | **Publisher** | Spreads each page's clips across its posting windows and uploads through the official APIs. In dry run, it exports each clip with its caption for posting by hand. |
 | **Tracker** | Pulls views, likes, comments and shares at about 2h, 24h, 72h and 7 days, plus retention where the platform exposes it, and feeds them back to the strategist. |
 
-## How a 6-hour stream becomes clips
+## How a stream becomes clips: the chat radar (Twitch)
 
-Transcribing and reading whole VODs every day would be slow and expensive, so the producer works the way a human stream clipper does:
+Chat is the audience voting in real time, so for Twitch streamers the producer finds moments the way a human stream clipper does, by watching chat:
+
+1. **Read chat.** It samples the VOD's chat replay (one page of messages every 8 seconds of stream) and measures how fast chat is moving against that stream's own normal pace (a rolling 10-minute baseline).
+2. **Find what chat reacted to.** A moment scores high when chat speeds up several times over, floods with one reaction (funny: KEKW, 💀, ICANT; shock: ???, WTF, NO WAY; W / L; hype; "CLIP IT"), or spams the same line ("ur a dirty scammer" x15, with the invisible characters chatters add to dodge Twitch's duplicate filter stripped). Community clips that viewers cut from the VOD add weight.
+3. **Download only those minutes.** Each moment becomes a window (about 100 s before chat's reaction, since chat reacts 3-10 s late, and 40 s after). Only those minutes are downloaded (low resolution) and transcribed.
+4. **Claude picks the clips.** Every window opens with what chat did ("chat x8.2 speed, mostly shock; top lines: "he's trolling" x6, "LACY BELIEVES IT" x4") and every transcript line carries a `{chat x6: funny x9}` marker. Each clip plan must name a **share trigger**: why viewers would comment, repost or tag a friend (drama to take sides on, a hater getting cooked, a W fans repost). Plans without one are dropped; a clip that only shows something happening doesn't travel.
+5. **Video for the clip only.** The editor downloads just the clip's seconds at 1080p straight from the VOD's playlist.
+
+**Live streams.** While a page's streamer is live, `clipper serve` (or `clipper watch`) runs this every `live_poll_minutes` (5 by default) on the VOD that is still recording: it reads only the new chat, waits until a moment's aftermath is recorded, and plans, renders and queues the clip. Clips are ready a few minutes after the moment happens; posting still follows each page's approval setting.
+
+## Other long streams (Kick, YouTube)
+
+Without a usable chat replay, the producer falls back to loudness:
 
 1. **Audio only.** It downloads just the audio of a new VOD (a few hundred MB instead of many GB) and skips streams that are still live.
 2. **Hype map.** It scores every second of the VOD. Loudness is measured against the streamer's own rolling baseline, so yelling, rage and laughing fits stand out. Chat activity from the chat replay (where the platform provides one) adds weight, with extra for hype messages like LMAO, KEKW, W, 💀 and "clip it".
@@ -101,7 +113,13 @@ clipper daily
 clipper serve
 ```
 
-`clipper serve` keeps running: the daily research and production run, posting every 30s, metrics hourly, and top-ups when a page's queue runs low.
+`clipper serve` keeps running: the daily research and production run, live clipping of Twitch streams every 5 minutes while a streamer is live, posting every 30s, metrics hourly, and top-ups when a page's queue runs low.
+
+```bash
+clipper watch -a lacy-clips
+```
+
+`clipper watch` runs only the live part in the foreground and prints what it clips (`--once` checks once and exits).
 
 When the output looks right, connect the platforms (below), set `dry_run: false`, and leave `clipper serve` running.
 
@@ -152,6 +170,7 @@ A page/platform that isn't connected yet falls back to exporting, so the rest ke
 |---|---|
 | `clipper daily [-a page]` | Full pipeline once, all pages in parallel |
 | `clipper serve` | Run forever (what Docker runs) |
+| `clipper watch [-a page] [--once]` | Clip live Twitch streams from chat reactions, a few minutes behind live |
 | `clipper status` | Queue per page, next post, last 24h spend, recent problems |
 | `clipper playbook -a page` | The page's current playbook and edit style |
 | `clipper breakdowns -a page` | Recent "why it went viral" analyses |
@@ -169,7 +188,8 @@ All agent roles use Claude (`claude-opus-5-5` by default). Rough cost at default
 - **Retention of other people's videos isn't public.** The analyst infers it from structure and engagement ratios. Your own posts get real retention: YouTube Analytics gives average % viewed, and Instagram gives average watch time. TikTok's API gives counts only.
 - **Trending sounds** can't be attached through TikTok's API. Clips keep the original audio.
 - **YouTube often blocks video downloads from server IPs** ("Sign in to confirm you're not a bot"). Lacy and most streamers stream on Twitch or Kick, so their VODs aren't affected. When a YouTube clip can't be downloaded for analysis, the analyst falls back to YouTube's public preview frames (opening frame plus the 25/50/75% marks), which show the edit but not the audio or pacing. If you need YouTube-hosted sources, run the pipeline from a home connection.
-- **Chat replay** is reliably available for YouTube streams. Twitch and Kick chat replays often can't be fetched, and then hype detection runs on loudness alone (plus the community clips list). That still catches most reactions, but quiet "chat went crazy" moments can be missed.
+- **Chat replay**: Twitch chat is read from the public web player's own chat replay, sampled rather than downloaded message by message, which is plenty to measure speed, reactions and spam. Kick chat replays usually can't be fetched, so Kick streams use loudness plus the community clips list. Live chat (IRC) isn't used: the recording VOD's chat replay is a minute or two behind live, which is fine for clipping.
+- **Streamer layouts**: Lacy-style streams switch between a desktop with a facecam overlay and a full-screen camera. The editor detects the switch (frame-accurate, including OBS fades) and uses the cam-on-top layout for desktop parts and a face-tracked crop for camera parts of the same clip.
 - **Twitch VODs expire** (typically 7-60 days, depending on the streamer's settings). The daily run picks up new VODs well within that.
 - **Competitor scouting** works best with TikTok and YouTube profile URLs. Instagram profiles usually need a login to list, so the scout logs a warning and moves on. If a site changes and listing breaks, run `pip install -U yt-dlp`.
 - Platform audits (YouTube API audit, TikTok Direct Post audit) are one-time approvals that only you can request. Until then, posts are private.

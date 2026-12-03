@@ -121,6 +121,27 @@ class Team:
         finally:
             lock.release()
 
+    # ---------------------------------------------------------------- live
+    def live_for(self, account: Account) -> dict:
+        """One pass of live clipping for a page: if its Twitch streamer is live, plan clips from what chat just
+        reacted to, render them and put them in the posting queue (approval rules apply as usual)."""
+        lock = self._acct_lock(account.id)
+        if not lock.acquire(blocking=False):
+            return {}
+        try:
+            s: dict[str, Any] = {}
+            planned = self._step(account, "live", lambda: Producer(self.ctx).live_tick(account), s)
+            if planned:
+                self._step(account, "render", lambda: Editor(self.ctx).run(account, planned), s)
+                self._step(account, "schedule", lambda: Publisher(self.ctx).schedule(account), s)
+            return s
+        finally:
+            lock.release()
+
+    def live(self, only: list[str] | None = None) -> dict:
+        accounts = [a for a in self.ctx.config.active_accounts(only) if any(s.kind == "twitch" for s in a.sources)]
+        return run_per_account(accounts, self.live_for, self.ctx.settings.max_parallel_accounts, "live")
+
     # --------------------------------------------------------------- serve
     def _state_path(self):
         return self.ctx.data / "serve_state.json"
@@ -153,6 +174,7 @@ class Team:
         pub, tracker = Publisher(self.ctx), Tracker(self.ctx)
         st = self._load_state()
         last_hourly = 0.0
+        last_live = 0.0
         mode = "DRY RUN (exporting to data/exports)" if self.ctx.settings.dry_run else "LIVE posting"
         self.ctx.event("lead", f"serve started for {[a.id for a in self.ctx.config.active_accounts()]}: {mode}")
         while True:
@@ -163,6 +185,12 @@ class Team:
                     self._bg("daily", self.daily)
 
                 pub.post_due()
+
+                if time.time() - last_live > self.ctx.settings.producer.live_poll_minutes * 60:
+                    last_live = time.time()
+                    for a in self.ctx.config.active_accounts():
+                        if any(src.kind == "twitch" for src in a.sources) and not self._acct_lock(a.id).locked():
+                            self._bg(f"live-{a.id}", lambda a=a: self.live_for(a))
 
                 if time.time() - last_hourly > 3600:
                     last_hourly = time.time()

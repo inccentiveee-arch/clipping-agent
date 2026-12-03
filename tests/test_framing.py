@@ -211,7 +211,7 @@ def test_punch_ins_zoom_only_the_cam_panel(tmp_path):
 
     fc = filters(stack(default_stack(0.26)))  # cam at the top, game below: a plain vstack, no background
     assert "vstack=inputs=2" in fc and "boxblur" not in fc and "scale=1080:498" in fc and "scale=1080:1422" in fc
-    assert "crop=1080:498:0:0,zoompan" in fc and "s=1080x498" in fc and "overlay=0:0[vz]" in fc
+    assert "crop=1080:498:0:0,zoompan" in fc and "s=1080x498" in fc and "overlay=0:0[vz0]" in fc
     assert "s=1080x1920" not in fc and "in/30)" not in fc.split("between")[0]  # no full-frame zoom, no drift
     assert "acompressor" in fc and "loudnorm=I=-14" in fc
     assert "zoompan" not in filters(stack(default_stack(0.26)), punch=())  # no punch-ins: nothing moves

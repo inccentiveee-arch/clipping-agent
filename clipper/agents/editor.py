@@ -18,12 +18,13 @@ from ..concurrency import heavy_job
 from ..config import Account
 from ..context import Ctx
 from ..llm import image_block, text_block
-from ..media.captions import add_sound_captions, build_ass, map_words, write_ass
+from ..media.captions import Region, add_sound_captions, build_ass, caption_y, map_words, write_ass
 from ..media.overlay import Overlay, render_headline
-from ..media.probe import detect_cuts, grab_frames, probe
-from ..media.reframe import default_stack, plan_reframe
+from ..media.probe import MediaInfo, detect_cuts, grab_frames, probe
+from ..media.reframe import ReframePlan, default_stack, plan_reframe, split_scenes
 from ..media.render import RenderJob, render
 from ..media import download as dl
+from ..media import twitch
 from ..media.signals import refine_offset
 from ..schemas import ClipPlan, EditStyle, QAResult
 from .producer import load_source_transcript, source_dir
@@ -41,6 +42,70 @@ Fail it only for real problems a viewer would notice:
 Intended styles, not problems: split screen (facecam on top, gameplay/chart below) with captions on the seam; a blurred copy of the video behind a centered 16:9 frame.
 
 Pick at most one fix: switch_to_blur_pad (bad crop), move_captions_up / move_captions_down (captions on the face), shrink_captions (too big / off-screen), discard (unfixable), or none."""
+
+
+def layout_runs(reframes: list[ReframePlan], pieces: list[tuple[float, float]]
+                ) -> list[tuple[float, float, ReframePlan]]:
+    """Contiguous stretches of the output timeline that share one layout: [(t0, t1, reframe)]."""
+    def key(r: ReframePlan):
+        return (r.mode, r.stack) if r.mode == "stack" else (r.mode, r.top_h) if r.mode == "split" else (r.mode,)
+
+    runs: list[tuple[float, float, ReframePlan]] = []
+    t = 0.0
+    for r, (a, b) in zip(reframes, pieces):
+        if runs and key(runs[-1][2]) == key(r):
+            runs[-1] = (runs[-1][0], t + b - a, runs[-1][2])
+        else:
+            runs.append((t, t + b - a, r))
+        t += b - a
+    return runs
+
+
+def headline_y(reframe: ReframePlan, h: int, info: MediaInfo) -> int:
+    """Where a headline of height `h` goes in this layout: on the seam (split/stack), above the video band
+    (blur/letterbox), or under the app's top bar (full-frame)."""
+    if reframe.mode == "stack" and reframe.stack:
+        cam_y, _, seam, _ = reframe.stack
+        if cam_y >= h + 174:
+            return cam_y - h - 24  # headline zone above the cam, below the app's top bar
+        # Cam at the very top: the headline sits on the cam/game seam, overlapping the cam only a little.
+        # The cam panel is short and streamers sit low in their facecam overlay, so a headline centered on
+        # the seam would cover their mouth.
+        return seam - min(h // 2, 40)
+    if reframe.mode == "split":
+        # Sit just above the seam, overlapping it slightly: the top of the content panel (a tweet's
+        # text, a chart's header) usually carries the context and should stay readable.
+        return reframe.top_h - h + 14
+    if reframe.mode == "blur_pad":
+        band_h = int(1080 / max(info.aspect, 0.1))
+        return max(170, (1920 - band_h) // 2 - h - 30)
+    return 250
+
+
+def place_text(headline: Path | None, headline_h: int, style: EditStyle, reframes: list[ReframePlan],
+               pieces: list[tuple[float, float]], info: MediaInfo, duration: float
+               ) -> tuple[list[Overlay], list[Region]]:
+    """Headline overlays and caption regions for each layout run of the clip (a clip can cut from the
+    streamer's desktop to their full-screen camera; each part gets its own placement)."""
+    end = duration if style.hook_banner_seconds <= 0 else min(duration, style.hook_banner_seconds)
+    size = style.captions.font_size
+    overlays: list[Overlay] = []
+    regions: list[Region] = []
+    for t0, t1, r in layout_runs(reframes, pieces):
+        avoid = None
+        if headline is not None and t0 < end:
+            y = headline_y(r, headline_h, info)
+            overlays.append(Overlay(path=headline, y=y, start=t0, end=min(t1, end)))
+            if end >= t1 - 0.05:  # held for the whole stretch: captions stay clear of it
+                avoid = (y, y + headline_h)
+        seam = r.stack[2] if r.mode == "stack" and r.stack else r.top_h
+        cap_y = None
+        if r.mode == "face_crop" and r.face_bottom is not None:
+            # Full-screen camera: a streamer's face fills the middle of the frame; captions go under the chin.
+            default = caption_y(style.captions.position, r.mode)
+            cap_y = int(min(1700, max(default, r.face_bottom * 1920 + 60 + size * 0.6)))
+        regions.append(Region(t0, t1, r.mode, seam, avoid, cap_y))
+    return overlays, regions
 
 
 class Editor:
@@ -100,7 +165,6 @@ class Editor:
         duration = sum(b - a for a, b in pieces)
 
         media, file_offset = self.clip_media(src, row["id"], min(a for a, _ in pieces), max(b for _, b in pieces))
-        file_pieces = [(a - file_offset, b - file_offset) for a, b in pieces]  # timeline of the file on disk
 
         top_h = int(min(max(style.split_cam_share, 0.35), 0.6) * 1920) // 2 * 2
         stack = default_stack(cam_share=min(max(style.split_cam_share, 0.18), 0.34)) if style.layout == "stack" else None
@@ -112,11 +176,8 @@ class Editor:
         with heavy_job():
             info = probe(media)
             tr = load_source_transcript(self.ctx, src, account.language or None)
-            reframes = [
-                plan_reframe(media, info, a, b, detect_cuts(media, a, b), force=style.layout, split_top_h=top_h,
-                             cam_box=cam_box, content_box=content_box, stack=stack)
-                for a, b in file_pieces
-            ]
+            pieces, file_pieces, reframes = self.plan_pieces(media, info, pieces, file_offset, style, top_h,
+                                                             cam_box, content_box, stack)
             words = map_words(tr.words_between(min(a for a, _ in pieces), max(b for _, b in pieces)), pieces)
             words = add_sound_captions(words, [(offset + sc.at, sc.text) for sc in plan.sound_captions], duration)
 
@@ -128,10 +189,15 @@ class Editor:
                     t += style.punch_in_every_seconds * 2
             windows = [(t, min(t + 1.3, duration)) for t in punch_times]
 
-            overlays, avoid = self._headline(row["id"], plan, style, reframes[-1], info, duration, out_dir)
+            headline, hh = None, 0
+            if style.hook_banner and plan.on_screen_hook.strip():
+                headline, hh = render_headline(plan.on_screen_hook, style.hook_banner_style,
+                                               out_dir / f"{row['id']}_headline.png", quote=plan.quote_line,
+                                               emoji=style.hook_banner_emoji)
+            overlays, regions = place_text(headline, hh, style, reframes, file_pieces, info, duration)
             ass = write_ass(out_dir / f"{row['id']}.ass", build_ass(
                 words, style, duration, layout_mode=reframes[-1].mode, watermark=account.watermark,
-                caption_y_shift=caption_shift, size_scale=size_scale, split_top_h=seam, avoid=avoid,
+                caption_y_shift=caption_shift, size_scale=size_scale, split_top_h=seam, regions=regions,
             ))
             job = RenderJob(src=media, info=info, pieces=file_pieces, reframes=reframes, ass_path=ass,
                             out_path=out_dir / f"{row['id']}.mp4", style=style, punch_windows=windows,
@@ -146,32 +212,27 @@ class Editor:
         return job.out_path
 
     @staticmethod
-    def _headline(clip_id: str, plan: ClipPlan, style: EditStyle, reframe, info, duration: float, out_dir: Path
-                  ) -> tuple[list[Overlay], tuple[int, int] | None]:
-        """Headline PNG placed for the layout: on the seam (split), above the video band (blur/letterbox),
-        or under the app's top bar (full-frame). Returns overlays + the band captions must avoid."""
-        if not (style.hook_banner and plan.on_screen_hook.strip()):
-            return [], None
-        path, h = render_headline(plan.on_screen_hook, style.hook_banner_style, out_dir / f"{clip_id}_headline.png",
-                                  quote=plan.quote_line, emoji=style.hook_banner_emoji)
-        if reframe.mode == "stack" and reframe.stack:
-            cam_y, _, seam, _ = reframe.stack
-            if cam_y >= h + 174:
-                y = cam_y - h - 24  # headline zone above the cam, below the app's top bar
-            else:
-                y = seam - h // 2  # cam at the very top: the headline straddles the cam/game seam
-        elif reframe.mode == "split":
-            # Sit just above the seam, overlapping it slightly: the top of the content panel (a tweet's
-            # text, a chart's header) usually carries the context and should stay readable.
-            y = reframe.top_h - h + 14
-        elif reframe.mode == "blur_pad":
-            band_h = int(1080 / max(info.aspect, 0.1))
-            y = max(170, (1920 - band_h) // 2 - h - 30)
-        else:
-            y = 250
-        end = duration if style.hook_banner_seconds <= 0 else min(duration, style.hook_banner_seconds)
-        persistent = end >= duration - 0.05
-        return [Overlay(path=path, y=y, start=0.0, end=end)], ((y, y + h) if persistent else None)
+    def plan_pieces(media: Path, info: MediaInfo, pieces: list[tuple[float, float]], file_offset: float,
+                    style: EditStyle, top_h: int, cam_box, content_box, stack
+                    ) -> tuple[list[tuple[float, float]], list[tuple[float, float]], list[ReframePlan]]:
+        """Reframe each piece. With a facecam overlay configured, a piece is first split where the streamer
+        switches between their desktop and a full-screen camera: the desktop parts get the two-panel layout,
+        the camera parts follow the face. Returns (source pieces, file pieces, reframes), aligned."""
+        src_out: list[tuple[float, float]] = []
+        file_out: list[tuple[float, float]] = []
+        reframes: list[ReframePlan] = []
+        for a, b in [(a - file_offset, b - file_offset) for a, b in pieces]:
+            cuts = detect_cuts(media, a, b)
+            two_panel = style.layout in ("stack", "split") and cam_box is not None
+            runs = split_scenes(media, a, b, cam_box, cuts) if two_panel else [(a, b, "desk")]
+            for ra, rb, kind in runs:
+                sub_cuts = [c - (ra - a) for c in cuts if ra - a < c < rb - a]
+                force = style.layout if kind == "desk" else "face_crop"
+                reframes.append(plan_reframe(media, info, ra, rb, sub_cuts, force=force, split_top_h=top_h,
+                                             cam_box=cam_box, content_box=content_box, stack=stack))
+                file_out.append((ra, rb))
+                src_out.append((ra + file_offset, rb + file_offset))
+        return src_out, file_out, reframes
 
     def clip_media(self, src: dict[str, Any], clip_id: str, start: float, end: float) -> tuple[Path, float]:
         """(video file, where that file starts in the source timeline).
@@ -182,6 +243,11 @@ class Editor:
         if src.get("media_path") and Path(src["media_path"]).exists():
             return Path(src["media_path"]), 0.0
         a, b = max(0.0, start - 2.0), end + 2.0
+        if vod_id := twitch.vod_id_of(src["url"]):
+            # Straight from the VOD's playlist (works while the stream is still live); the returned start is
+            # exact, since the file begins on a playlist segment boundary.
+            return twitch.download_vod_section(vod_id, a, b, source_dir(self.ctx, src["id"]) / "sections" /
+                                               f"{clip_id}.mp4", max_height=1080)
         path = dl.download_section(src["url"], source_dir(self.ctx, src["id"]) / "sections", a, b, name=clip_id)
         if src.get("audio_path") and Path(src["audio_path"]).exists():
             exact = refine_offset(path, Path(src["audio_path"]), a)

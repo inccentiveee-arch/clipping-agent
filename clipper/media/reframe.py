@@ -55,6 +55,8 @@ class ReframePlan:
     # stack: (cam_y, cam_h, content_y, content_h) on the 1080x1920 canvas. Full-width cam and content
     # panels stacked over a blurred background, leaving room above for the headline.
     stack: tuple[int, int, int, int] | None = None
+    # face_crop: where the tracked face's chin sits (0..1 of frame height), so captions can go below it
+    face_bottom: float | None = None
 
     @property
     def bottom_h(self) -> int:
@@ -182,6 +184,124 @@ def sample_faces(path: Path, start: float, end: float, fps: float = 4.0, det_wid
     finally:
         cap.release()
     return out
+
+
+def _in_box(f: Face, box: tuple[float, float, float, float], pad: float = 0.02) -> bool:
+    x, y, w, h = box
+    return x - pad <= f[0] <= x + w + pad and y - pad <= f[1] <= y + h + pad
+
+
+def scene_kinds(samples: list[tuple[float, list[Face]]], cam_box: tuple[float, float, float, float],
+                full_min_w: float = 0.14) -> list[str | None]:
+    """Per sample: "desk" (the streamer's facecam overlay is on screen: their face sits inside `cam_box`),
+    "full" (no face in the overlay and one big face on screen: they switched to full-screen camera),
+    or None (can't tell: nobody visible, or only a small face elsewhere such as a guest on the screen)."""
+    kinds: list[str | None] = []
+    for _, faces in samples:
+        if any(_in_box(f, cam_box) and f[2] <= cam_box[2] for f in faces):
+            kinds.append("desk")
+        elif faces and max(f[2] for f in faces) >= full_min_w:
+            kinds.append("full")
+        else:
+            kinds.append(None)
+    return kinds
+
+
+def scene_runs(times: list[float], kinds: list[str | None], duration: float, cuts: list[float] | None = None,
+               min_run: float = 2.0, snap: float = 1.5) -> list[tuple[float, float, str]]:
+    """Group per-sample scene kinds into runs [(t0, t1, kind)] covering [0, duration].
+
+    Unknown samples take the kind before them (or after, at the start); runs shorter than `min_run` merge
+    into their neighbour (a blink or a hand over the face is not a layout change); each switch moves to
+    the nearest hard cut within `snap` seconds, since streamers change scenes with a cut."""
+    if not times or not any(kinds):
+        return [(0.0, duration, "desk")]
+    first = next(k for k in kinds if k)
+    filled: list[str] = []
+    last = first
+    for k in kinds:
+        last = k or last
+        filled.append(last)
+    runs: list[list] = []
+    for t, k in zip(times, filled):
+        if runs and runs[-1][2] == k:
+            continue
+        if runs:
+            runs[-1][1] = t
+        runs.append([t if runs else 0.0, duration, k])
+    changed = True
+    while changed and len(runs) > 1:
+        changed = False
+        for i, r in enumerate(runs):
+            if r[1] - r[0] < min_run:
+                j = i - 1 if i > 0 else i + 1
+                lo, hi = min(i, j), max(i, j)
+                keep = runs[j][2]
+                runs[lo:hi + 1] = [[runs[lo][0], runs[hi][1], keep]]
+                changed = True
+                break
+        merged: list[list] = []
+        for r in runs:
+            if merged and merged[-1][2] == r[2]:
+                merged[-1][1] = r[1]
+            else:
+                merged.append(r)
+        runs = merged
+    for a, b in zip(runs, runs[1:]):
+        near = [c for c in cuts or [] if abs(c - a[1]) <= snap and a[0] + 0.5 < c < b[1] - 0.5]
+        if near:
+            a[1] = b[0] = min(near, key=lambda c: abs(c - a[1]))
+    return [(float(a), float(b), k) for a, b, k in runs]
+
+
+def split_scenes(path: Path, start: float, end: float, cam_box: tuple[float, float, float, float],
+                 cuts: list[float] | None = None) -> list[tuple[float, float, str]]:
+    """Where a streamer switches between their desktop (facecam overlay at `cam_box`) and a full-screen
+    camera inside [start, end]. Returns [(t0, t1, "desk" | "full")] in the file's timeline."""
+    thumbs: list = []
+    samples = drop_static_faces(sample_faces(path, start, end, fps=2.0, thumbs=thumbs), thumbs)
+    runs = scene_runs([t for t, _ in samples], scene_kinds(samples, cam_box), end - start, cuts)
+    runs = [(start + a, start + b, k) for a, b, k in runs]
+    for i in range(len(runs) - 1):  # samples are 0.5 s apart: find the exact frame of each switch
+        t = _refine_switch(path, runs[i][1] - 0.6, runs[i][1] + 0.1)
+        if t is not None and runs[i][0] + 0.3 < t < runs[i + 1][1] - 0.3:
+            runs[i] = (runs[i][0], t, runs[i][2])
+            runs[i + 1] = (t, runs[i + 1][1], runs[i + 1][2])
+    return runs
+
+
+def _refine_switch(path: Path, t0: float, t1: float) -> float | None:
+    """Exact time of a scene switch inside [t0, t1]. Streamers' scene changes are often short fades rather
+    than hard cuts; this returns the middle of the fade (the first frame closer to the new scene than to
+    the old one), which is where a cut between the two layouts looks cleanest."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        return None
+    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t0) * 1000)
+    frames: list[tuple[float, np.ndarray]] = []
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+            if t > t1:
+                break
+            g = cv2.cvtColor(cv2.resize(frame, (160, 90)), cv2.COLOR_BGR2GRAY).astype(np.int16)
+            frames.append((t, g))
+    finally:
+        cap.release()
+    if len(frames) < 3:
+        return None
+    first, last = frames[0][1], frames[-1][1]
+    if float(np.mean(np.abs(first - last))) < 8:  # no real change in this window
+        return None
+    for t, g in frames:
+        if np.mean(np.abs(g - last)) < np.mean(np.abs(g - first)):
+            return t
+    return None
 
 
 def default_stack(cam_share: float = 0.26, content_share: float | None = None, top: int = 0
@@ -365,7 +485,8 @@ def plan_reframe(path: Path, info: MediaInfo, start: float, end: float, cuts: li
             merged[-1] = CropSegment(prev.t0, s.t1, (prev.cx + s.cx) / 2)
         else:
             merged.append(s)
-    return ReframePlan(mode="face_crop", segments=merged, face_coverage=coverage)
+    bottom = float(np.median([f[1] + f[3] / 2 for f in seen])) if seen else None
+    return ReframePlan(mode="face_crop", segments=merged, face_coverage=coverage, face_bottom=bottom)
 
 
 def _split_on_moves(t0: float, t1: float, times: list[float], vals: list[float],

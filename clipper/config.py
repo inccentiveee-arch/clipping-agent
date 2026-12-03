@@ -172,6 +172,14 @@ class ProducerSettings(BaseModel):
     hype_windows: int = 12
     window_before_seconds: int = 150
     window_after_seconds: int = 90
+    # Twitch sources: windows come from the chat radar (chat speed vs normal, reaction floods, spammed lines,
+    # community clips) instead of the loudness of the whole VOD; only those minutes are downloaded.
+    chat_window_before_seconds: int = 100
+    chat_window_after_seconds: int = 40
+    chat_min_score: float = 1.0
+    # While a page's Twitch streamer is live, check the recording VOD's chat this often (`clipper serve`
+    # and `clipper watch`). Clips come out a few minutes behind the stream.
+    live_poll_minutes: float = 5
 
 
 class Settings(BaseModel):

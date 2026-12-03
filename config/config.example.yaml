@@ -31,6 +31,12 @@ settings:
     buffer_clips: 2
     long_source_minutes: 75         # longer than this = livestream VOD mode (audio-only + hype windows)
     hype_windows: 12                # loudest / most chat-active moments transcribed per VOD pass
+    # Twitch sources use the chat radar: chat speed vs normal, reaction floods (KEKW, ???, W/L), spammed
+    # lines and community clips pick the moments; only those minutes are downloaded and transcribed.
+    chat_window_before_seconds: 100 # setup kept before chat's reaction (chat reacts 3-10 s late)
+    chat_window_after_seconds: 40
+    chat_min_score: 1.0             # weaker chat moments are ignored
+    live_poll_minutes: 5            # while a streamer is live, clip the recording VOD this often
 
 accounts:
   # One page per streamer is the usual setup: the algorithm learns one audience, and
@@ -56,9 +62,10 @@ accounts:
         # Copy these from the campaign you're in; they change per campaign.
         required_in_caption: ["Lacy", "#LACY"]
         campaign_rules: "Lacy must be the main focus of every clip. Clips must come from his streams."
-        # Optional: his facecam's spot in his gaming layout ([x, y, w, h] fractions of the frame). Leave unset
-        # if he mixes IRL (full-frame camera) and gaming streams; detection then finds the live face itself.
-        # facecam_box: [0.09, 0.08, 0.14, 0.21]
+        # His facecam overlay on his desktop layout ([x, y, w, h] fractions of the frame): top-right as of his
+        # Dec 2026 streams. When he cuts to his full-screen camera mid-clip, the editor detects it and follows
+        # his face for that part. Re-measure if he changes his overlay.
+        facecam_box: [0.727, 0.0, 0.273, 0.273]
         # Optional: the part of the frame shown as the game panel (default: the screen beside his cam).
         # content_box: [0.3, 0.0, 0.43, 1.0]
     platforms:

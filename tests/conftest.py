@@ -46,10 +46,11 @@ def make_transcript(seconds: float) -> Transcript:
 class FakeLLM:
     """Stands in for Claude: returns schema-valid canned answers and records calls."""
 
-    def __init__(self, ranges=((0.4, 25.0), (26.0, 50.0), (10.0, 30.0))):  # third overlaps -> dropped
+    def __init__(self, ranges=((0.4, 25.0), (26.0, 50.0), (10.0, 30.0)), no_share=()):  # third overlaps -> dropped
         self.calls: list[tuple[str, str]] = []
         self.prompts: list[tuple[str, str]] = []
         self.ranges = ranges
+        self.no_share = set(no_share)  # plans returned without a share trigger (the producer must drop them)
 
     def structured(self, *, agent, account_id, system, content, schema, effort, max_tokens=64000):
         self.calls.append((agent, account_id))
@@ -64,6 +65,7 @@ class FakeLLM:
                     hook_formula="bold_claim", on_screen_hook="Nobody tells you this 😳", quote_line="", sound_captions=[], title=f"Clip {k}",
                     description="watch till the end", hashtags=["money", "#mindset"],
                     why_it_will_retain="payoff at the end", predicted_score=8 - k, experiment="",
+                    share_trigger="" if k in self.no_share else "people take sides in the comments",
                     punch_in_times=[2.0, 6.5],
                 ))
             return ClipPlanBatch(clips=clips, notes="")

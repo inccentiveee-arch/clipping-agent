@@ -188,6 +188,9 @@ class ClipPlan(BaseModel):
     description: str
     hashtags: list[str]
     why_it_will_retain: str
+    share_trigger: str = Field(default="", description=(
+        "Why a viewer would comment, repost or tag a friend: drama to take sides on, someone getting cooked, "
+        "a relatable L, a W fans repost, a line people will quote. '' if there is none (the clip is dropped)"))
     predicted_score: int = Field(description="1-10 likelihood this outperforms the page median")
     experiment: str = Field(description="Experiment name from the playbook, or ''")
     punch_in_times: list[float] = Field(description="Emphasis moments, seconds from clip start")

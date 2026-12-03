@@ -210,9 +210,13 @@ def pick_windows(h: HypeMap, k: int, before: int, after: int) -> list[Window]:
             break
         picks.append(Window(max(0.0, i - before), min(float(n), i + after), float(i), float(h.score[i])))
         s[max(0, i - before - after):min(n, i + before + after)] = -np.inf
-    picks.sort(key=lambda w: w.start)
+    return merge_windows(picks)
+
+
+def merge_windows(windows: list[Window]) -> list[Window]:
+    """Time-ordered windows, merged where they touch (the merged window keeps the stronger peak)."""
     merged: list[Window] = []
-    for w in picks:
+    for w in sorted(windows, key=lambda w: w.start):
         if merged and w.start <= merged[-1].end:
             m = merged[-1]
             best = m if m.score >= w.score else w

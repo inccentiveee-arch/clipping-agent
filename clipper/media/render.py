@@ -108,17 +108,28 @@ def _piece_video_chain(i: int, info: MediaInfo, plan: ReframePlan, style: EditSt
     )
 
 
-def _cam_panel(reframes: list[ReframePlan]) -> tuple[int, int] | None:
-    """(y, height) of the facecam panel when every piece uses the same two-panel layout, else None."""
-    panels = set()
-    for r in reframes:
-        if r.mode == "stack" and r.stack:
-            panels.add((r.stack[0], r.stack[1]))
-        elif r.mode == "split":
-            panels.add((0, r.top_h))
-        else:
-            return None
-    return panels.pop() if len(panels) == 1 else None
+def _panel(r: ReframePlan) -> tuple[int, int] | None:
+    """(y, height) of a two-panel layout's facecam panel; None for one-panel layouts."""
+    if r.mode == "stack" and r.stack:
+        return (r.stack[0], r.stack[1])
+    if r.mode == "split":
+        return (0, r.top_h)
+    return None
+
+
+def _punch_groups(job: "RenderJob") -> dict[tuple[int, int] | None, list[tuple[float, float]]]:
+    """Punch windows grouped by what they zoom: the facecam panel of the piece they start in, or (None)
+    the whole frame for one-panel pieces (a full-screen camera)."""
+    starts, t = [], 0.0
+    for a, b in job.pieces:
+        starts.append(t)
+        t += b - a
+    groups: dict[tuple[int, int] | None, list[tuple[float, float]]] = {}
+    for w in job.punch_windows:
+        i = max((k for k, s in enumerate(starts) if s <= w[0] + 1e-6), default=0)
+        end = starts[i + 1] if i + 1 < len(starts) else job.duration
+        groups.setdefault(_panel(job.reframes[i]), []).append((w[0], min(w[1], end)))  # never zoom across a cut
+    return groups
 
 
 def build_command(job: RenderJob) -> list[str]:
@@ -150,16 +161,18 @@ def build_command(job: RenderJob) -> list[str]:
         # Emphasis punch-ins: a held zoom during each window, no continuous motion (zoompan snaps to whole
         # pixels, so slow zooms wobble). In two-panel layouts only the facecam panel zooms; zooming the whole
         # frame would shift the cam/content seam under the headline and the layout would visibly jump.
-        cond = "+".join(f"between(in/{FPS},{a:.2f},{b:.2f})" for a, b in job.punch_windows)
-        zp = f"zoompan=z='if({cond},{zoom:.3f},1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1"
-        panel = _cam_panel(job.reframes)
-        if panel:
-            y, h = panel
-            chains.append(f"[{v}]split=2[vbase][vtop];[vtop]crop={OUT_W}:{h}:0:{y},{zp}:s={OUT_W}x{h}:fps={FPS}[vtopz];"
-                          f"[vbase][vtopz]overlay=0:{y}[vz]")
-        else:
-            chains.append(f"[{v}]{zp}:s={OUT_W}x{OUT_H}:fps={FPS}[vz]")
-        v = "vz"
+        # A clip that cuts between layouts zooms the cam panel in its two-panel parts and the whole frame in
+        # its full-camera parts: one pass per kind, each only active inside its own windows.
+        for g, (panel, windows) in enumerate(_punch_groups(job).items()):
+            cond = "+".join(f"between(in/{FPS},{a:.2f},{b:.2f})" for a, b in windows)
+            zp = f"zoompan=z='if({cond},{zoom:.3f},1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1"
+            if panel:
+                y, h = panel
+                chains.append(f"[{v}]split=2[vbase{g}][vtop{g}];[vtop{g}]crop={OUT_W}:{h}:0:{y},{zp}:s={OUT_W}x{h}"
+                              f":fps={FPS}[vtopz{g}];[vbase{g}][vtopz{g}]overlay=0:{y}[vz{g}]")
+            else:
+                chains.append(f"[{v}]{zp}:s={OUT_W}x{OUT_H}:fps={FPS}[vz{g}]")
+            v = f"vz{g}"
     overlay_base = len(job.pieces) * (1 if job.info.has_audio else 2)
     for k, ov in enumerate(job.overlays):
         idx = overlay_base + k

@@ -82,7 +82,11 @@ def map_words(words: list[Word], pieces: list[tuple[float, float]]) -> list[Time
                 continue
             s = max(w.start, a) - a + offset
             e = min(w.end, b) - a + offset
-            if e - s > 0.02:
+            if e - s <= 0.02:
+                continue
+            if out and w.text.startswith("-") and len(w.text) > 1 and s - out[-1].end < 0.3:
+                out[-1] = TimedWord(out[-1].start, e, out[-1].text.rstrip(",.") + w.text)  # "fat" "-ass" -> "fat-ass"
+            else:
                 out.append(TimedWord(s, e, w.text))
         offset += b - a
     return out
@@ -127,6 +131,18 @@ def caption_y(position: str, layout_mode: str, split_top_h: int = 960) -> int:
     return {"upper": 620, "center": 1180, "lower_third": 1440}.get(position, 1180)
 
 
+@dataclass
+class Region:
+    """A stretch of the output timeline with one layout (a clip can cut from the streamer's desktop to a
+    full-screen camera); captions sit where that layout wants them."""
+    start: float
+    end: float
+    mode: str
+    seam: int = 960                      # cam/content seam for split and stack layouts
+    avoid: tuple[int, int] | None = None  # band held by a persistent headline in this stretch
+    y: int | None = None                  # explicit caption y, overriding the layout's default
+
+
 def build_ass(
     words: list[TimedWord],
     style: EditStyle,
@@ -137,17 +153,33 @@ def build_ass(
     size_scale: float = 1.0,
     split_top_h: int = 960,
     avoid: tuple[int, int] | None = None,
+    regions: list[Region] | None = None,
 ) -> str:
-    """ASS captions. `avoid` is a (top, bottom) band held by a persistent headline; captions move below it."""
+    """ASS captions. `avoid` is a (top, bottom) band held by a persistent headline; captions move below it.
+
+    `regions` (output timeline) place captions per layout when a clip changes layout part way; without
+    them the whole clip uses `layout_mode` / `split_top_h` / `avoid`. Caption pages never span two regions.
+    """
     c = style.captions
     size = max(40, int(c.font_size * size_scale))
     max_chars = max(8, int(16 * 96 / size))
     prim = ass_color(c.primary_color)
     hl = ass_color(c.highlight_color or c.primary_color)
     outline = ass_color(c.outline_color or "#000000")
-    y = caption_y(c.position, layout_mode, split_top_h) + caption_y_shift
-    if avoid and avoid[0] - size <= y <= avoid[1] + size:
-        y = avoid[1] + 40 + size // 2
+    regions = sorted(regions or [Region(0.0, duration, layout_mode, split_top_h, avoid)], key=lambda r: r.start)
+
+    def region_y(r: Region) -> int:
+        y = (r.y if r.y is not None else caption_y(c.position, r.mode, r.seam)) + caption_y_shift
+        if r.avoid and r.avoid[0] - size <= y <= r.avoid[1] + size:
+            y = r.avoid[1] + 40 + size // 2
+        return y
+
+    def region_at(t: float) -> int:
+        idx = 0
+        for i, r in enumerate(regions):
+            if r.start <= t + 1e-6:
+                idx = i
+        return idx
 
     lines = [
         "[Script Info]",
@@ -170,13 +202,26 @@ def build_ass(
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
 
-    chunks = chunk_words(words, max(1, c.words_per_chunk), max_chars=max_chars) if c.enabled else []
+    chunks: list[list[TimedWord]] = []
+    chunk_region: list[int] = []
+    if c.enabled:
+        by_region: dict[int, list[TimedWord]] = {}
+        for w in words:
+            by_region.setdefault(region_at(w.start), []).append(w)
+        for ri in sorted(by_region):
+            for ch in chunk_words(by_region[ri], max(1, c.words_per_chunk), max_chars=max_chars):
+                chunks.append(ch)
+                chunk_region.append(ri)
     for ci, chunk in enumerate(chunks):
+        region = regions[chunk_region[ci]]
+        y = region_y(region)
         chunk_end = chunk[-1].end + 0.25
         if ci + 1 < len(chunks):
             nxt = chunks[ci + 1][0].start
             chunk_end = nxt if nxt - chunk[-1].end < 0.5 else min(chunk_end, nxt)
         chunk_end = min(chunk_end, duration)
+        if chunk_region[ci] + 1 < len(regions):  # don't carry a page over a layout change
+            chunk_end = min(chunk_end, max(regions[chunk_region[ci] + 1].start, chunk[-1].end))
         texts = [caption_text(w.text.upper() if c.uppercase else w.text) for w in chunk]
         for wi, w in enumerate(chunk):
             start = w.start if wi else chunk[0].start
